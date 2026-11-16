@@ -435,6 +435,66 @@ describe("space r: Claude refines (ADR-0010)", () => {
     await t.press(":refine<enter>");
     await t.waitFrame((f) => expect(f).toContain("Claude is off"));
   });
+
+  it("asks Claude's questions in S, sends the answers with a, and the follow-up replaces them (M15)", async () => {
+    const fd = fakeDaemon([item("sort out the thing w/ dana")]);
+    fd.daemon.setConfig(assistant);
+    fd.daemon.setRefine((_item, answers) =>
+      answers.length
+        ? { rationale: "The login test, with Dana.", patches: [{ field: ItemField.TITLE, expectedOld: str("sort out the thing w/ dana"), new: str("Sort out the login test with Dana") }] }
+        : { rationale: "Too vague to say.", patches: [], questions: ["Which thing?", "When?"] },
+    );
+    const id = [...fd.daemon.items.values()][0]!.id;
+    const t = renderTui({ daemon: fd, columns: 100, rows: 20 });
+    await t.live();
+    await t.press("<space>r");
+    await t.waitFrame((f) => expect(f).toContain("Claude has questions · S, then a to answer"));
+    // The row says Claude waits on it.
+    expect(t.frame()).toMatch(/sort out the thing w\/ dana.*✦/);
+    await t.press("S");
+    await t.waitFrame((f) => expect(f).toContain("? Which thing? (a to answer)"));
+    expect(t.frame()).toContain("? When?");
+    await t.press("a");
+    await t.waitFrame((f) => expect(f).toContain("Which thing? (1/2)"));
+    await t.press("the login test<enter>");
+    await t.waitFrame((f) => expect(f).toContain("When? (2/2)"));
+    // An empty answer skips the question.
+    await t.press("<enter>");
+    await t.waitFrame((f) => expect(f).toContain("Claude proposed changes for it · S to review"));
+    expect(fd.daemon.lastAnswers).toEqual([{ question: "Which thing?", answer: "the login test" }]);
+    // The follow-up replaced the questions.
+    await t.waitFrame((f) => expect(f).toMatch(/\[x\] title +sort out the thing w\/ dana \(now\) → Sort out the login test with Dana/));
+    expect(t.frame()).not.toContain("? Which thing?");
+    await t.press("<ctrl+s>");
+    await vi.waitFor(() => expect(fd.daemon.items.get(id)?.title).toBe("Sort out the login test with Dana"));
+    await vi.waitFor(() => expect(fd.daemon.items.get(id)?.hasSuggestion).toBe(false));
+  });
+
+  it("a on a Suggestion without questions says so, and esc while answering goes back to the pane", async () => {
+    const fd = fakeDaemon([item("ping dana")]);
+    fd.daemon.setConfig(assistant);
+    const itemId = [...fd.daemon.items.values()][0]!.id;
+    fd.daemon.putSuggestion({ itemId, kind: SuggestionKind.REFINE, source: SuggestionSource.CLAUDE, rationale: "r", questions: ["Who is dana?"] });
+    fd.daemon.putSuggestion({
+      itemId,
+      kind: SuggestionKind.REFINE,
+      source: SuggestionSource.CLAUDE,
+      rationale: "r",
+      patches: [{ field: ItemField.TITLE, expectedOld: str("ping dana"), new: str("Ask Dana") }],
+    });
+    const t = renderTui({ daemon: fd, columns: 100, rows: 20 });
+    await t.live();
+    await t.press("S");
+    await t.waitFrame((f) => expect(f).toContain("? Who is dana?"));
+    await t.press("a");
+    await t.waitFrame((f) => expect(f).toContain("Who is dana? "));
+    await t.press("<esc>");
+    await t.waitFrame((f) => expect(f).toContain("SUGGESTIONS"));
+    // The second Suggestion asks nothing.
+    await t.press("jjj");
+    await t.press("a");
+    await t.waitFrame((f) => expect(f).toContain("Claude asks nothing here"));
+  });
 });
 
 describe("P and L: promote and attach (design 5.7, 3.3)", () => {

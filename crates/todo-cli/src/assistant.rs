@@ -1,8 +1,10 @@
-//! `todo refine` and `todo assistant usage` (design 6, ADR-0010): Claude
-//! refines an Item on request, through the person's own Claude Code CLI.
-//! What it proposes is a Suggestion to review in the TUI's S pane; nothing
-//! changes here.
+//! `todo refine` and `todo assistant usage` (design 6, ADR-0010, ADR-0012):
+//! Claude refines an Item on request, through the person's own Claude Code
+//! CLI. What it proposes is a Suggestion to review in the TUI's S pane;
+//! nothing changes here. When Claude asks questions, a terminal answers them
+//! and Claude is asked again with the answers.
 
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -11,8 +13,8 @@ use todo_proto::v1::assistant_service_client::AssistantServiceClient;
 use todo_proto::v1::item_service_client::ItemServiceClient;
 use todo_proto::v1::suggestion_service_client::SuggestionServiceClient;
 use todo_proto::v1::{
-    self, AssistantJobState, Filter, GetItemRequest, GetJobRequest, ListItemsRequest,
-    ListJobsRequest, ListSuggestionsRequest, RefineRequest,
+    self, AnswerRequest, AssistantJobState, AssistantJobTrigger, Filter, GetItemRequest,
+    GetJobRequest, ListItemsRequest, ListJobsRequest, ListSuggestionsRequest, RefineRequest,
 };
 
 use crate::rpc::{call, ready};
@@ -37,55 +39,123 @@ pub(crate) async fn refine(paths: &Paths, id: String) -> anyhow::Result<ExitCode
     .job
     .unwrap_or_default();
     print_err(format!("asking Claude to refine {}…", quoted(&item.title)));
+    let Some(made) = wait(&mut ai, &job.id).await? else {
+        return Ok(ExitCode::FAILURE);
+    };
+    let Some(s) = made.first().cloned() else {
+        print_out("Claude found nothing to change");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let mut pane = SuggestionServiceClient::new(channel);
+    let s = show(&mut pane, &item.id, &s).await?;
+    let Some(s) = s.filter(|s| !s.questions.is_empty()) else {
+        print_out("Review it in the TUI: S, then ctrl-s to apply");
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Claude asks: a terminal answers, then Claude is asked again.
+    if !std::io::stdin().is_terminal() {
+        print_out("Answer them in the TUI: S, then a");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut answers = Vec::new();
+    for q in &s.questions {
+        print!("{q} ");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        answers.push(line.trim().to_owned());
+    }
+    if answers.iter().all(String::is_empty) {
+        print_out("No answer given. Review it in the TUI: S");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let job = call(ai.answer(AnswerRequest {
+        suggestion_id: s.id.clone(),
+        answers,
+    }))
+    .await
+    .map_err(failed)?
+    .job
+    .unwrap_or_default();
+    print_err("asking Claude again with your answers…");
+    let Some(made) = wait(&mut ai, &job.id).await? else {
+        return Ok(ExitCode::FAILURE);
+    };
+    match made.first() {
+        Some(s) => {
+            show(&mut pane, &item.id, s).await?;
+            print_out("Review it in the TUI: S, then ctrl-s to apply");
+        }
+        None => print_out("Claude found nothing to change"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Waits for the job `id` to end: the Suggestions it made, or `None` after
+/// saying why there are none to show.
+async fn wait(
+    ai: &mut AssistantServiceClient<crate::conn::Conn>,
+    id: &str,
+) -> anyhow::Result<Option<Vec<String>>> {
     let started = std::time::Instant::now();
-    let job = loop {
-        let got = call(ai.get_job(GetJobRequest { id: job.id.clone() }))
+    loop {
+        let got = call(ai.get_job(GetJobRequest { id: id.to_owned() }))
             .await
             .map_err(failed)?
             .job
             .unwrap_or_default();
-        let state = AssistantJobState::try_from(got.state).unwrap_or_default();
-        if matches!(state, AssistantJobState::Done | AssistantJobState::Failed) {
-            break got;
+        match AssistantJobState::try_from(got.state).unwrap_or_default() {
+            AssistantJobState::Done => return Ok(Some(got.suggestion_ids)),
+            AssistantJobState::Failed => {
+                print_err(format!("todo: Claude could not refine it: {}", got.error));
+                return Ok(None);
+            }
+            _ => {}
         }
         if started.elapsed() > WAIT {
             print_err("todo: Claude is still working; its proposal will be in the TUI's S pane");
-            return Ok(ExitCode::FAILURE);
+            return Ok(None);
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
-    };
-    if job.state == AssistantJobState::Failed as i32 {
-        print_err(format!("todo: Claude could not refine it: {}", job.error));
-        return Ok(ExitCode::FAILURE);
     }
-    if job.suggestion_ids.is_empty() {
-        print_out("Claude found nothing to change");
-        return Ok(ExitCode::SUCCESS);
-    }
-    let mut pane = SuggestionServiceClient::new(channel);
+}
+
+/// Prints the Suggestion `id` of `item`: the rationale, each change, and
+/// what Claude asks. The Suggestion, if it still waits.
+async fn show(
+    pane: &mut SuggestionServiceClient<crate::conn::Conn>,
+    item: &str,
+    id: &str,
+) -> anyhow::Result<Option<v1::Suggestion>> {
     let all = call(pane.list_suggestions(ListSuggestionsRequest {
-        item_id: Some(item.id.clone()),
+        item_id: Some(item.to_owned()),
     }))
     .await
     .map_err(failed)?
     .suggestions;
-    for s in all.iter().filter(|s| job.suggestion_ids.contains(&s.id)) {
-        if !s.rationale.is_empty() {
-            print_out(&s.rationale);
-        }
-        for p in &s.patches {
-            let field = v1::ItemField::try_from(p.field)
-                .map(field_name)
-                .unwrap_or("a field");
-            print_out(format!(
-                "  {field}  {} → {}",
-                value_text(p.expected_old.as_ref()),
-                value_text(p.new.as_ref())
-            ));
+    let Some(s) = all.into_iter().find(|s| s.id == id) else {
+        return Ok(None);
+    };
+    if !s.rationale.is_empty() {
+        print_out(&s.rationale);
+    }
+    for p in &s.patches {
+        let field = v1::ItemField::try_from(p.field)
+            .map(field_name)
+            .unwrap_or("a field");
+        print_out(format!(
+            "  {field}  {} → {}",
+            value_text(p.expected_old.as_ref()),
+            value_text(p.new.as_ref())
+        ));
+    }
+    if !s.questions.is_empty() {
+        print_out("Claude asks:");
+        for q in &s.questions {
+            print_out(format!("  ? {q}"));
         }
     }
-    print_out("Review it in the TUI: S, then ctrl-s to apply");
-    Ok(ExitCode::SUCCESS)
+    Ok(Some(s))
 }
 
 /// `todo assistant usage`: the latest requests and what they cost.
@@ -102,27 +172,43 @@ pub(crate) async fn usage(paths: &Paths) -> anyhow::Result<ExitCode> {
     }
     let (mut tokens, mut cost) = (0u64, 0f64);
     for j in &jobs {
-        let state = match AssistantJobState::try_from(j.state).unwrap_or_default() {
-            AssistantJobState::Done => "done",
-            AssistantJobState::Failed => "failed",
-            AssistantJobState::Running => "running",
-            _ => "queued",
+        let at = |t: Option<(i64, i32)>, f: &str| {
+            t.and_then(|(s, n)| jiff::Timestamp::new(s, n).ok())
+                .map(|t| {
+                    t.to_zoned(jiff::tz::TimeZone::system())
+                        .strftime(f)
+                        .to_string()
+                })
+                .unwrap_or_default()
         };
-        let when = j
-            .created_at
-            .as_ref()
-            .and_then(|t| jiff::Timestamp::new(t.seconds, t.nanos).ok())
-            .map(|t| {
-                t.to_zoned(jiff::tz::TimeZone::system())
-                    .strftime("%b %d %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_default();
+        let state = match AssistantJobState::try_from(j.state).unwrap_or_default() {
+            AssistantJobState::Done => "done".to_owned(),
+            AssistantJobState::Failed => "failed".to_owned(),
+            AssistantJobState::Running => "running".to_owned(),
+            _ if j.attempts > 0 => format!(
+                "queued (retry {} at {})",
+                j.attempts,
+                at(
+                    j.next_attempt_at.as_ref().map(|t| (t.seconds, t.nanos)),
+                    "%H:%M"
+                )
+            ),
+            _ => "queued".to_owned(),
+        };
+        let when = at(
+            j.created_at.as_ref().map(|t| (t.seconds, t.nanos)),
+            "%b %d %H:%M",
+        );
+        let kind = if j.trigger == AssistantJobTrigger::Auto as i32 {
+            "auto refine"
+        } else {
+            "refine"
+        };
         let tokens_of = j.input_tokens + j.output_tokens;
         tokens += tokens_of;
         cost += j.cost_usd;
         print_out(format!(
-            "{when}  refine {} item{}  {state}  {tokens_of} tokens ({} cached)  ${:.4}  {:.1}s{}",
+            "{when}  {kind} {} item{}  {state}  {tokens_of} tokens ({} cached)  ${:.4}  {:.1}s{}",
             j.item_ids.len(),
             if j.item_ids.len() == 1 { "" } else { "s" },
             j.cached_tokens,

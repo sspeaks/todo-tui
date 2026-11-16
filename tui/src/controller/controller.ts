@@ -439,7 +439,7 @@ export class Controller {
   setMode(mode: Mode): void {
     this.ui.setState((s) => ({ ...s, mode }));
     // o does nothing in the pane (or its command line): no "(o opens it)".
-    const pane = mode.kind === "suggestions" || (mode.kind === "command" && mode.back !== undefined);
+    const pane = mode.kind === "suggestions" || mode.kind === "answer" || (mode.kind === "command" && mode.back !== undefined);
     hints.openKey = pane ? undefined : this.keyFor("open_remote");
   }
 
@@ -724,6 +724,8 @@ export class Controller {
         return this.overlayKey(mode, input);
       case "command":
         return this.commandKey(mode, input);
+      case "answer":
+        return this.suggestions.answerKey(mode, input);
       case "quickAdd":
         return this.quickAdd.key(mode, input);
       case "prompt":
@@ -794,6 +796,7 @@ export class Controller {
   private onPaste(mode: Mode, text: string): void | Promise<void> {
     switch (mode.kind) {
       case "command":
+      case "answer":
         return this.setMode({ ...mode, line: insert(mode.line, singleLine(text)) });
       case "quickAdd":
         return this.quickAdd.paste(mode, text);
@@ -988,6 +991,8 @@ export class Controller {
         return this.suggestions.apply();
       case "suggestion_reject":
         return this.suggestions.reject();
+      case "suggestion_answer":
+        return this.suggestions.ask();
       case "copy_report":
         return this.copyReport();
       case "open_remote":

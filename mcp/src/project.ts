@@ -129,6 +129,7 @@ export function project(item: Item, opts: ProjectOptions = {}): Record<string, u
     },
     has_conflict: item.hasConflict || undefined,
     push_failed: item.hasPushFailure || undefined,
+    claude_suggests: item.hasSuggestion || undefined,
     pending_fields: item.pendingFields.length > 0 ? item.pendingFields.map(fieldName) : undefined,
   };
   if (opts.detail) {

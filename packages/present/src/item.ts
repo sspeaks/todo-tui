@@ -144,6 +144,7 @@ export function rowCells(item: Item, today: number, people?: People): RowCells {
   }
   const markers: string[] = [];
   if (item.deferUntil && dayOf(item.deferUntil) > today) markers.push(`⏸${shortDay(dayOf(item.deferUntil), today)}`);
+  if (item.hasSuggestion) markers.push("✦");
   if (item.pendingFields.length) markers.push("↑");
   if (item.hasConflict || item.hasPushFailure) markers.push("!");
   if (item.recurrence) markers.push("🔁");

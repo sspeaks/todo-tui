@@ -232,6 +232,11 @@ export function DetailPane({ id, width, height, focused }: { id: string | undefi
             <Text color="red">! {item.hasPushFailure ? "Jira refused a change" : "Jira changed what you changed"}: S to review</Text>
           </Field>
         ) : null}
+        {item.hasSuggestion ? (
+          <Field label="Claude">
+            <Text color="cyan">✦ Claude proposes changes, or asks: S to review</Text>
+          </Field>
+        ) : null}
         <Field label="Status">
           {statusGlyph(item.status)} {item.remoteStatusName ? singleLine(item.remoteStatusName) : statusName(item.status)}
         </Field>

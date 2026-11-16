@@ -261,6 +261,34 @@ done
 "$TODO_BIN" assistant usage | grep -q '^1 requests, 230 tokens' || fail "unexpected assistant usage"
 "$TODO_BIN" daemon stop >/dev/null
 
+# 7c. Auto refine and Claude's questions (ADR-0012): with auto_refine on, a
+#     capture is refined by itself a second later; a stub that only asks
+#     makes todo refine print the questions, and with stdin piped say where
+#     to answer them.
+step "auto refine and Claude's questions"
+home=$root/auto-refine
+new_home "$home"
+export TODO_TUI_HOME=$home
+printf '[assistant]\nprovider = "claude_code"\nclaude_bin = "%s"\nauto_refine = "auto"\nauto_refine_after_seconds = 1\n' "$stub" >"$home/config.toml"
+"$TODO_BIN" add "ping dana re login test" >/dev/null
+for _ in $(seq 1 50); do
+  "$TODO_BIN" assistant usage | grep -q 'auto refine 1 item  done' && break
+  sleep 0.2
+done
+"$TODO_BIN" assistant usage | grep -q 'auto refine 1 item  done' || fail "no auto refine: $("$TODO_BIN" assistant usage)"
+"$TODO_BIN" daemon stop >/dev/null
+asker=$root/claude-asker
+printf '%s\n' '#!/bin/sh' 'cat >/dev/null' \
+  "printf '%s' '{\"is_error\":false,\"structured_output\":{\"rationale\":\"Too vague to say.\",\"questions\":[\"Which thing?\"]}}'" >"$asker"
+chmod +x "$asker"
+printf '[assistant]\nprovider = "claude_code"\nclaude_bin = "%s"\n' "$asker" >"$home/config.toml"
+id=$("$TODO_BIN" add "sort out the thing" | awk '{print $1}')
+out=$("$TODO_BIN" refine "$id" </dev/null) || fail "refine failed: $out"
+for line in 'Too vague to say.' '  ? Which thing?' 'Answer them in the TUI: S, then a'; do
+  grep -qxF -- "$line" <<<"$out" || fail "refine lacks '$line': $out"
+done
+"$TODO_BIN" daemon stop >/dev/null
+
 # 8. The TUI in a private tmux server, against a scratch daemon it spawns:
 #    quick-add with the live preview, x takes the row out of the Inbox and u
 #    brings it back, m m x completes two rows in one op and u brings both

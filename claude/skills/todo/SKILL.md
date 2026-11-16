@@ -71,7 +71,7 @@ Every tool returns `short_id` (8 characters, the same id `todo add` prints) and 
 
 ## Claude's refines
 
-When the assistant is on, Seth can ask Claude to refine an item (`space r` in the TUI, `todo refine <id>`): a clearer title, due date, priority, labels, waiting-on. The proposal is a `refine` Suggestion in `todo_suggestions`; applying it is his, in the TUI (S). You are Claude too: if he asks you to clean up an item, just edit it with `todo_update`; don't route it through refine.
+When the assistant is on, Seth can ask Claude to refine an item (`space r` in the TUI, `todo refine <id>`): a clearer title, due date, priority, labels, waiting-on. With `auto_refine = "auto"` his captures (not yours: MCP captures never are) are refined by themselves shortly after. The proposal is a `refine` Suggestion in `todo_suggestions`; an item with one shows `claude_suggests`. Claude may ask questions instead (`claude_asks`); Seth answers them in the TUI (S, then a). Applying or answering is his. You are Claude too: if he asks you to clean up an item, just edit it with `todo_update`; don't route it through refine.
 
 ## Jira-linked items
 

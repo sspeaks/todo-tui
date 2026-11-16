@@ -36,6 +36,8 @@ function modeLabel(s: UiState): string {
       return "SUGGESTIONS";
     case "command":
       return "COMMAND";
+    case "answer":
+      return "ANSWER";
     case "quickAdd":
       return "ADD";
     case "prompt":
@@ -64,7 +66,8 @@ function pair(s: UiState, down: string, up: string, text: string): string {
 
 const joined = (...parts: string[]) => parts.filter(Boolean).join(" · ");
 
-function hints(s: UiState): string {
+/** The keys for the mode in effect; `asks`: a Suggestion with Claude's questions waits (a answers them). */
+function hints(s: UiState, asks: boolean): string {
   switch (s.mode.kind) {
     case "help":
       if (s.mode.line) return "enter keep · esc clear";
@@ -72,9 +75,17 @@ function hints(s: UiState): string {
     case "report":
       return joined(hint(s, "report_copy", "copy"), pair(s, "report_down", "report_up", "scroll"), hint(s, "report_close", "close"));
     case "suggestions":
-      return joined(hint(s, "suggestion_toggle", "tick"), hint(s, "suggestion_apply", "apply"), hint(s, "suggestion_reject", "reject"), hint(s, "suggestion_close", "close"));
+      return joined(
+        hint(s, "suggestion_toggle", "tick"),
+        hint(s, "suggestion_apply", "apply"),
+        asks ? hint(s, "suggestion_answer", "answer") : "",
+        hint(s, "suggestion_reject", "reject"),
+        hint(s, "suggestion_close", "close"),
+      );
     case "command":
       return "enter run · tab complete · esc cancel";
+    case "answer":
+      return s.mode.answers.length + 1 < s.mode.questions.length ? "enter next · empty skips · esc cancel" : "enter send · empty skips · esc cancel";
     case "quickAdd":
       return "enter add · enter on empty closes · esc discard";
     case "prompt":
@@ -139,7 +150,9 @@ export function StatusBar({ width }: { width: number }) {
   const undo = useUndoState().undo;
   const clock = useClock(controller.now);
   const syncs = syncLabels(useSyncStatus(), clock);
-  const waiting = useSuggestions().suggestions.length;
+  const open = useSuggestions().suggestions;
+  const waiting = open.length;
+  const asks = open.some((s) => s.questions.length > 0);
   const suggestions = [waiting ? `✦ ${waiting}` : "", state.refining ? "✦ refining…" : ""].filter(Boolean).join(" ");
   const undoKey = keyFor(state.keymap.bindings, "undo", sequenceLabel);
   const listed = useOptionalView(state.tab === undefined ? undefined : tabQuery(state.tab, state.narrow?.shown));
@@ -165,7 +178,7 @@ export function StatusBar({ width }: { width: number }) {
       : narrowed === undefined
         ? ""
         : `/${truncate(singleLine(narrowed), 24)} · ${rows.length}`;
-  const keys = ` ${hints(state)}`;
+  const keys = ` ${hints(state, asks)}`;
   const essential = [mode, conn, ...syncs.map((s) => s.text), suggestions, busy, marks, pending, narrow].filter(Boolean).join(" · ");
   const showKeys = displayWidth(essential) + displayWidth(keys) <= width;
   const live = connection.state === "live";

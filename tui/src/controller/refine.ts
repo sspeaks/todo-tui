@@ -3,6 +3,8 @@
 // own Claude Code CLI. The daemon runs it in the background: the TUI says it
 // is asking, then, when the job ends, what came of it. What Claude proposes
 // waits in the Suggestions pane (S), ticked; nothing changes until applied.
+// A refine a capture queued by itself (auto refine, ADR-0012) is not
+// followed: its ✦ on the row is all it says.
 
 import { AssistantJobState, errorReason } from "@todo-tui/client";
 import type { Controller } from "./controller.js";
@@ -40,8 +42,12 @@ export class Refine {
     }
     const n = target.ids.length;
     this.c.toast("info", `Asking Claude to refine ${n === 1 ? "it" : `${n} items`}… (S shows what it proposes)`);
-    // A request that joined a job already followed: no second follower.
-    if (this.following.has(id)) return;
+    this.followJob(id, n);
+  }
+
+  /** Follows the job `id` for `n` Items, unless it is followed already (a request that joined it). */
+  followJob(id: string, n: number): void {
+    if (!id || this.following.has(id)) return;
     this.following.add(id);
     this.show();
     void this.follow(id, n);
@@ -62,6 +68,8 @@ export class Refine {
         }
         if (job.state === AssistantJobState.DONE) {
           const made = job.suggestionIds.length;
+          const asks = made === 1 && (await this.asks(job.suggestionIds[0]!));
+          if (asks) return this.c.toast("info", "Claude has questions · S, then a to answer");
           return this.c.toast(
             "info",
             made ? `Claude proposed changes for ${made === 1 ? (n === 1 ? "it" : "1 item") : `${made} items`} · S to review` : "Claude found nothing to change",
@@ -74,5 +82,12 @@ export class Refine {
       this.following.delete(id);
       this.show();
     }
+  }
+
+  /** Whether the Suggestion `id` asks something and proposes nothing. */
+  private async asks(id: string): Promise<boolean> {
+    await this.c.store.suggestions.reload().catch(() => undefined);
+    const s = this.c.store.suggestions.getSnapshot().suggestions.find((x) => x.id === id);
+    return !!s && s.questions.length > 0 && s.patches.length === 0;
   }
 }

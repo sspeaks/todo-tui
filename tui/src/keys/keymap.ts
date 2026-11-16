@@ -47,7 +47,8 @@ export type Action =
   | { type: "refine" }
   | { type: "suggestion_toggle" }
   | { type: "suggestion_apply" }
-  | { type: "suggestion_reject" };
+  | { type: "suggestion_reject" }
+  | { type: "suggestion_answer" };
 
 /** The modes with a keymap; the text modes (command, quick-add, prompts, search) take their keys from the line editor. */
 export type KeymapMode = "normal" | "help" | "report" | "suggestions";
@@ -190,6 +191,7 @@ export const BINDINGS: readonly Binding[] = [
   { id: "suggestion_toggle", keys: ["enter", "space"], action: { type: "suggestion_toggle" }, modes: ["suggestions"], section: "Suggestions", help: "Tick or untick (a heading: all its changes)" },
   { id: "suggestion_apply", keys: ["ctrl+s"], action: { type: "suggestion_apply" }, modes: ["suggestions"], section: "Suggestions", help: "Apply what is ticked" },
   { id: "suggestion_reject", keys: ["r"], action: { type: "suggestion_reject" }, modes: ["suggestions"], section: "Suggestions", help: "Reject the Suggestion: Jira's value stays" },
+  { id: "suggestion_answer", keys: ["a"], action: { type: "suggestion_answer" }, modes: ["suggestions"], section: "Suggestions", help: "Answer Claude's questions: Claude asks again with them" },
   { id: "suggestion_command", keys: [":"], action: { type: "command" }, modes: ["suggestions"], section: "Suggestions", help: "Command line (:w applies)" },
   { id: "suggestion_close", keys: ["esc", "q", "S", "ctrl+c"], action: { type: "help_close" }, modes: ["suggestions"], section: "Suggestions", help: "Close" },
 ];

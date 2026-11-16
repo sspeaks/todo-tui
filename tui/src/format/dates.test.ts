@@ -37,6 +37,7 @@ describe("date labels", () => {
       deferUntil: { year: 2026, month: 11, day: 3 },
       pendingFields: [1],
       hasConflict: true,
+      hasSuggestion: true,
       recurrence: {},
       remoteLink: { key: "PLAT-1" },
       subtasksTotal: 5,
@@ -53,7 +54,7 @@ describe("date labels", () => {
       waiting: "⧗dana 3d",
       waitingAge: " 3d",
       followUpDue: true,
-      markers: "⏸Nov 3 ↑ ! 🔁",
+      markers: "⏸Nov 3 ✦ ↑ ! 🔁",
       energy: "▄",
     });
     expect(rowCells(create(ItemSchema, { deferUntil: { year: 2026, month: 10, day: 26 } }), today)).toMatchObject({

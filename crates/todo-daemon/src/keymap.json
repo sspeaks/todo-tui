@@ -88,6 +88,7 @@
       "suggestion_toggle",
       "suggestion_apply",
       "suggestion_reject",
+      "suggestion_answer",
       "suggestion_command",
       "suggestion_close"
     ]

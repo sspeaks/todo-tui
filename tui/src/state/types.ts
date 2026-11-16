@@ -116,6 +116,20 @@ export type Mode =
     }
   /** `back`: the pane it was opened from, which :w applies and esc returns to. */
   | { readonly kind: "command"; readonly line: LineState; readonly back?: Extract<Mode, { kind: "suggestions" }> }
+  /**
+   * `a` in the pane (M15): Claude's questions, one at a time on the
+   * message line; enter takes the answer (empty skips it), the last sends
+   * them all. `back` is the pane, which esc returns to.
+   */
+  | {
+      readonly kind: "answer";
+      readonly suggestionId: string;
+      readonly questions: readonly string[];
+      /** The answers given so far, one per question before `line`'s. */
+      readonly answers: readonly string[];
+      readonly line: LineState;
+      readonly back: Extract<Mode, { kind: "suggestions" }>;
+    }
   /** `/`: the text narrowing the tab, live as it is typed. */
   | { readonly kind: "search"; readonly line: LineState }
   /**

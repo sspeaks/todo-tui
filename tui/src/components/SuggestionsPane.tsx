@@ -9,7 +9,7 @@ import { useToday, useUi } from "./hooks.js";
 /** The pane's mode: its own, or the one a command line or question opened from it returns to. */
 export function paneMode(mode: Mode): Extract<Mode, { kind: "suggestions" }> | undefined {
   if (mode.kind === "suggestions") return mode;
-  if (mode.kind === "command") return mode.back;
+  if (mode.kind === "command" || mode.kind === "answer") return mode.back;
   if (mode.kind === "confirm" && mode.action === "not_mine" && mode.back?.kind === "suggestions") return mode.back;
   return undefined;
 }
@@ -50,8 +50,8 @@ function Row({ row, selected, ticked, today, width }: { row: PaneRow; selected: 
 /**
  * The Suggestions pane (design 2.6): each Suggestion's heading with what
  * it is about and why, a push_failed's error or Claude's rationale (wrapped)
- * under it, then its changes as checkboxes. Windowed to the body around
- * the cursor.
+ * and questions under it, then its changes as checkboxes. Windowed to the
+ * body around the cursor.
  */
 export function SuggestionsPane({ width, height }: { width: number; height: number }) {
   const mode = useUi((s) => paneMode(s.mode));
@@ -88,9 +88,10 @@ export function SuggestionsPane({ width, height }: { width: number; height: numb
     );
   }
   // Each push_failed heading takes one more line, for its error; Claude's
-  // rationale is wrapped onto lines of its own under its heading.
+  // rationale is wrapped onto lines of its own under its heading, and each
+  // of its questions takes one, with how to answer them.
   const indent = "       ";
-  const lines: { row: PaneRow; index: number; error?: string; note?: string }[] = [];
+  const lines: { row: PaneRow; index: number; error?: string; note?: string; question?: string }[] = [];
   rows.forEach((row, index) => {
     lines.push({ row, index });
     if (row.kind !== "heading") return;
@@ -98,10 +99,11 @@ export function SuggestionsPane({ width, height }: { width: number; height: numb
     if (fromClaude(row.suggestion) && row.suggestion.rationale.trim()) {
       for (const note of wrap(singleLine(row.suggestion.rationale), Math.max(10, width - indent.length - 1))) lines.push({ row, index, note });
     }
+    for (const question of row.suggestion.questions) lines.push({ row, index, question });
   });
   const cursor = cursorIndex(rows, mode);
   const body = Math.max(1, height - 1);
-  const at = lines.findIndex((l) => l.index === cursor && l.error === undefined && l.note === undefined);
+  const at = lines.findIndex((l) => l.index === cursor && l.error === undefined && l.note === undefined && l.question === undefined);
   const top = Math.max(0, Math.min(at - Math.floor(body / 2), lines.length - body));
   return (
     <Box flexDirection="column" width={width} height={height} overflow="hidden">
@@ -109,7 +111,12 @@ export function SuggestionsPane({ width, height }: { width: number; height: numb
         {title}
       </Text>
       {lines.slice(top, top + body).map((l, i) =>
-        l.note !== undefined ? (
+        l.question !== undefined ? (
+          <Text key={`q${top + i}`} wrap="truncate-end" color="yellow">
+            {indent}? {singleLine(l.question)}
+            {l.row.suggestion.questions[0] === l.question ? <Text dimColor> (a to answer)</Text> : null}
+          </Text>
+        ) : l.note !== undefined ? (
           <Text key={`n${top + i}`} wrap="truncate-end" dimColor>
             {indent}
             {l.note}

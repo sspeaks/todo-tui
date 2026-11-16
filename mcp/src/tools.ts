@@ -345,8 +345,9 @@ export function registerTools(server: McpServer, clients: TodoClients, opts: Too
       title: "Suggestions to review",
       description:
         "What waits for Seth to review: sync_conflict (Jira changed a field while his edit of it waited to push; Jira's value stands, his is offered again), " +
-        "push_failed (Jira refused his change, with its error; Jira's value stands) and refine (Claude's cleaner fields for an item, which he asked for). " +
-        "Applying or rejecting is his, in the TUI's Suggestions pane (S); these tools never apply one.",
+        "push_failed (Jira refused his change, with its error; Jira's value stands) and refine (Claude's cleaner fields for an item, which he asked for " +
+        "or which his capture asked for by itself, and any questions Claude asked about it). " +
+        "Applying, rejecting or answering is his, in the TUI's Suggestions pane (S); these tools never apply or answer one.",
       inputSchema: { id: ID.optional().describe("Only this item's") },
       annotations: { readOnlyHint: true },
     },
@@ -378,6 +379,7 @@ export function registerTools(server: McpServer, clients: TodoClients, opts: Too
                       : "unknown",
             why: s.rationale,
             jira_said: s.error || undefined,
+            claude_asks: s.questions.length ? s.questions : undefined,
             changes: s.patches
               .filter((p) => p.state === PatchState.PENDING)
               .map((p) => ({

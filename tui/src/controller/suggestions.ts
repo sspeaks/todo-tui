@@ -7,9 +7,14 @@
 // 2.6, ADR-0010). A status (its category and resolution kind)
 // is one row, as it applies as one. The cursor is the row it is on, by its
 // Suggestion and patch: a background change (another client's apply) moves
-// the rows, never what r would reject.
+// the rows, never what r would reject. a answers Claude's questions (M15),
+// one at a time on the message line: Claude asks again with the answers,
+// and its new Suggestion replaces the one answered.
 
-import { PatchState, type Suggestion, SuggestionSource, applySuggestionPatches, rejectSuggestion } from "@todo-tui/client";
+import { PatchState, type Suggestion, SuggestionSource, applySuggestionPatches, errorReason, rejectSuggestion } from "@todo-tui/client";
+import { editLine, emptyLine, insert } from "../keys/line-editor.js";
+import { isChar, type KeyToken } from "../keys/tokenize.js";
+import type { Mode } from "../state/types.js";
 import { errorItemId as errorItemOf } from "./bulk.js";
 import { normalMode } from "../state/types.js";
 import type { Controller } from "./controller.js";
@@ -200,6 +205,50 @@ export class Suggestions {
     }
     const item = this.c.store.getItem(s.itemId);
     this.c.toast("info", `Rejected: ${item ? quoted(item.title) : "the Suggestion"} keeps Jira's value`);
+  }
+
+  /** a: asks Claude's questions of the Suggestion under the cursor, the first on the message line. */
+  ask(): void {
+    const mode = this.c.state.mode;
+    if (mode.kind !== "suggestions") return;
+    const { row } = this.current(mode);
+    if (!row) return;
+    const s = row.suggestion;
+    if (!s.questions.length) return this.c.toast("info", "Claude asks nothing here");
+    this.c.setMode({ kind: "answer", suggestionId: s.id, questions: s.questions, answers: [], line: emptyLine, back: mode });
+  }
+
+  /** A key while answering: enter takes the answer and asks the next, or sends them; esc goes back to the pane. */
+  answerKey(mode: Extract<Mode, { kind: "answer" }>, key: KeyToken): void | Promise<void> {
+    switch (key) {
+      case "esc":
+      case "ctrl+c":
+        return this.c.setMode(mode.back);
+      case "enter": {
+        const answers = [...mode.answers, mode.line.text.trim()];
+        if (answers.length < mode.questions.length) return this.c.setMode({ ...mode, answers, line: emptyLine });
+        return this.send(mode, answers);
+      }
+    }
+    const next = isChar(key) ? insert(mode.line, this.c.charRun(key)) : editLine(mode.line, key);
+    if (next) this.c.setMode({ ...mode, line: next });
+  }
+
+  /** Sends the answers; Claude asks again in the background, and the toast says so. */
+  private async send(mode: Extract<Mode, { kind: "answer" }>, answers: string[]): Promise<void> {
+    this.c.setMode(mode.back);
+    if (answers.every((a) => !a)) return this.c.toast("info", "No answer given: nothing sent");
+    let id: string;
+    try {
+      const res = await this.c.store.assistantClient.answer({ suggestionId: mode.suggestionId, answers }, { timeoutMs: 15_000 });
+      id = res.job?.id ?? "";
+    } catch (err) {
+      return this.c.failed(
+        errorReason(err) === "NO_QUESTIONS" ? "Those questions no longer wait: Claude has moved on" : `Not sent: ${errorText(err)}`,
+      );
+    }
+    this.c.toast("info", "Asking Claude again with your answers… (S shows what it proposes)");
+    this.c.refine.followJob(id, 1);
   }
 
   /** :w: what the pane has ticked, from its command line. */

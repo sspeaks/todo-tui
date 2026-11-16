@@ -75,6 +75,10 @@ export function MessageLine({ width }: { width: number }) {
   let content;
   if (mode.kind === "command") {
     content = <Editor label=":" line={mode.line} width={width} />;
+  } else if (mode.kind === "answer") {
+    const n = mode.answers.length;
+    const of = mode.questions.length > 1 ? ` (${n + 1}/${mode.questions.length})` : "";
+    content = <Editor label={`${truncate(singleLine(mode.questions[n] ?? ""), Math.max(10, Math.floor(width / 2)))}${of} `} line={mode.line} width={width} />;
   } else if (mode.kind === "search") {
     content = <Editor label="/" line={mode.line} width={width} />;
   } else if (mode.kind === "help" && mode.line) {

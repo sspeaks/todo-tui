@@ -77,7 +77,7 @@ import {
 import { type Change, ChangeSchema, type SubscribeResponse, SubscribeResponseSchema, WatchService } from "./gen/todo/v1/watch_service_pb.js";
 import { type FieldValue } from "./gen/todo/v1/field_value_pb.js";
 import { type Patch, type PatchSchema, PatchState, type Suggestion, SuggestionKind, SuggestionSchema, SuggestionSource, SuggestionState } from "./gen/todo/v1/suggestion_pb.js";
-import { type AssistantJob, AssistantJobSchema, AssistantJobState, AssistantService } from "./gen/todo/v1/assistant_service_pb.js";
+import { type AssistantJob, AssistantJobSchema, AssistantJobState, AssistantJobTrigger, AssistantService } from "./gen/todo/v1/assistant_service_pb.js";
 import { PeopleService } from "./gen/todo/v1/people_service_pb.js";
 import { type DirectoryUser, DirectoryUserSchema, type Person, PersonSchema } from "./gen/todo/v1/person_pb.js";
 import { namedBy, searchPeople } from "./people.js";
@@ -108,6 +108,12 @@ import { type Rule, firstOnOrAfter, isFixed, nextInstance, parseRecurrenceText, 
 import { ulid } from "./ulid.js";
 
 type Waiter = (msg: SubscribeResponse | Error) => void;
+
+/** What a refine of an Item comes to, given the answers to Claude's questions (none on a first refine). */
+export type RefineAnswer = (
+  item: Item,
+  answers: readonly { question: string; answer: string }[],
+) => { rationale: string; patches: MessageInitShape<typeof PatchSchema>[]; questions?: string[] } | { error: string };
 
 type MutationResult = MessageInitShape<typeof MutationResultSchema>;
 
@@ -467,7 +473,7 @@ export class FakeDaemon {
   maxPageSize = MAX_PAGE_SIZE;
   /** Runs before every ListItems; throw from it to fail that call. */
   onListItems: ((req: ListItemsRequest) => void) | undefined;
-  apiMinor = 28;
+  apiMinor = 29;
   /** What Export streams, as one batch; unset, Export is UNIMPLEMENTED (the format is the daemon's). */
   exportLines: string[] | undefined;
   /** What GetConfig serves; change it with {@link setConfig}. */
@@ -503,7 +509,7 @@ export class FakeDaemon {
   promoteFails: ConnectError | undefined;
   /** The assistant's jobs (Refine), oldest first. */
   private readonly jobs = new Map<string, AssistantJob>();
-  private refineAnswer: (item: Item) => { rationale: string; patches: MessageInitShape<typeof PatchSchema>[] } | { error: string } = () => ({ rationale: "", patches: [] });
+  private refineAnswer: RefineAnswer = () => ({ rationale: "", patches: [] });
   /** What ListOutbox answers: setOutbox's. */
   private outbox: OutboxEntry[] = [];
   /** The patches each apply op applied, by op id: its undo reopens them, a redo applies them again. */
@@ -754,6 +760,7 @@ export class FakeDaemon {
           this.check();
           return { jobs: [...this.jobs.values()].reverse() };
         },
+        answer: (req) => this.answer(req.suggestionId, req.answers),
       });
       service(ViewService, {
         listViews: () => {
@@ -1034,15 +1041,20 @@ export class FakeDaemon {
   }
 
   /**
-   * What a refine of each Item comes to (ADR-0010): Claude's rationale and
-   * patches, or an error the job fails with; unset, nothing to change.
+   * What a refine of each Item comes to (ADR-0010): Claude's rationale,
+   * patches and questions (M15), or an error the job fails with; unset,
+   * nothing to change. A follow-up is given the answers; its questions are
+   * dropped, as the daemon drops them.
    */
-  setRefine(answer: (item: Item) => { rationale: string; patches: MessageInitShape<typeof PatchSchema>[] } | { error: string }): void {
+  setRefine(answer: RefineAnswer): void {
     this.refineAnswer = answer;
   }
 
+  /** The answers Answer was last given, by question: for tests. */
+  lastAnswers: { question: string; answer: string }[] = [];
+
   /** Refine: a job, done on the next tick with what setRefine says. */
-  private refine(itemIds: readonly string[]): { job: AssistantJob } {
+  private refine(itemIds: readonly string[], answers: { question: string; answer: string }[] = []): { job: AssistantJob } {
     this.check();
     if (!this.config.assistant?.provider) {
       throw errorInfo(Code.FailedPrecondition, "ASSISTANT_OFF", 'the assistant is off: set [assistant] provider = "claude_code" in the config', {});
@@ -1054,28 +1066,64 @@ export class FakeDaemon {
       if (!item || item.deletedAt !== undefined) throw errorInfo(Code.NotFound, "ITEM_NOT_FOUND", `item ${id} not found`, { item_id: id });
     }
     // One Item a waiting job holds: that job, as the daemon joins it.
-    const waiting = ids.length === 1 && [...this.jobs.values()].find((j) => (j.state === AssistantJobState.QUEUED || j.state === AssistantJobState.RUNNING) && j.itemIds.includes(ids[0]!));
+    const waiting =
+      !answers.length &&
+      ids.length === 1 &&
+      [...this.jobs.values()].find((j) => (j.state === AssistantJobState.QUEUED || j.state === AssistantJobState.RUNNING) && j.itemIds.includes(ids[0]!));
     if (waiting) return { job: waiting };
-    const job = create(AssistantJobSchema, { id: ulid(), itemIds: ids, state: AssistantJobState.QUEUED, model: this.config.assistant.model, createdAt: this.stamp() });
+    const job = create(AssistantJobSchema, {
+      id: ulid(),
+      itemIds: ids,
+      state: AssistantJobState.QUEUED,
+      trigger: AssistantJobTrigger.USER,
+      model: this.config.assistant.model,
+      createdAt: this.stamp(),
+    });
     this.jobs.set(job.id, job);
     setTimeout(() => {
       job.state = AssistantJobState.RUNNING;
       for (const id of ids) {
         const item = this.items.get(id);
         if (!item || item.deletedAt !== undefined) continue;
-        const out = this.refineAnswer(item);
+        const out = this.refineAnswer(item, answers);
         if ("error" in out) {
           job.state = AssistantJobState.FAILED;
           job.error = out.error;
           return;
         }
-        if (!out.patches.length) continue;
-        const s = this.putSuggestion({ itemId: id, kind: SuggestionKind.REFINE, source: SuggestionSource.CLAUDE, rationale: out.rationale, patches: out.patches });
+        const questions = answers.length ? [] : (out.questions ?? []).slice(0, 3);
+        if (!out.patches.length && !questions.length) continue;
+        // The newer refine replaces what an older one left waiting.
+        for (const old of [...this.suggestions.values()]) {
+          if (old.itemId !== id || old.source !== SuggestionSource.CLAUDE || !waits(old)) continue;
+          old.state = SuggestionState.EXPIRED;
+          for (const p of old.patches) if (p.state === PatchState.PENDING) p.state = PatchState.REJECTED;
+          this.revision++;
+          this.publish({ revision: this.revision, topic: Topic.SUGGESTION, id: old.id, resource: { case: "suggestion", value: old } });
+        }
+        const s = this.putSuggestion({ itemId: id, kind: SuggestionKind.REFINE, source: SuggestionSource.CLAUDE, rationale: out.rationale, patches: out.patches, questions });
         job.suggestionIds.push(s.id);
       }
       job.state = AssistantJobState.DONE;
     }, 0);
     return { job };
+  }
+
+  /** Answer (M15): a follow-up refine of the Suggestion's Item with the answers, as the daemon queues it. */
+  private answer(suggestionId: string, answers: readonly string[]): { job: AssistantJob } {
+    this.check();
+    if (!this.config.assistant?.provider) {
+      throw errorInfo(Code.FailedPrecondition, "ASSISTANT_OFF", 'the assistant is off: set [assistant] provider = "claude_code" in the config', {});
+    }
+    const s = this.suggestions.get(idOf("suggestion_id", suggestionId));
+    if (!s || s.source !== SuggestionSource.CLAUDE || !waits(s) || !s.questions.length) {
+      throw errorInfo(Code.FailedPrecondition, "NO_QUESTIONS", "that Suggestion asks nothing, or no longer waits", {});
+    }
+    if (answers.length > s.questions.length || answers.every((a) => !a.trim())) {
+      throw badRequest("answers", "must answer at least one question, and no more than were asked");
+    }
+    this.lastAnswers = s.questions.flatMap((question, i) => (answers[i]?.trim() ? [{ question, answer: answers[i]!.trim() }] : []));
+    return this.refine([s.itemId], this.lastAnswers);
   }
 
   /**
@@ -1139,15 +1187,17 @@ export class FakeDaemon {
     this.outbox = entries.map((e) => create(OutboxEntrySchema, e));
   }
 
-  /** The Item's has_conflict and has_push_failure from what waits; a change of either is published. */
+  /** The Item's has_conflict, has_push_failure and has_suggestion from what waits; a change of any is published. */
   private flag(itemId: string): void {
     const item = this.items.get(itemId);
     if (!item) return;
-    const kinds = [...this.suggestions.values()].filter((s) => s.itemId === itemId && waits(s)).map((s) => s.kind);
+    const open = [...this.suggestions.values()].filter((s) => s.itemId === itemId && waits(s));
+    const kinds = open.map((s) => s.kind);
     const conflict = kinds.includes(SuggestionKind.SYNC_CONFLICT) || kinds.includes(SuggestionKind.LINK_CONFLICT);
     const failure = kinds.includes(SuggestionKind.PUSH_FAILED);
-    if (item.hasConflict === conflict && item.hasPushFailure === failure) return;
-    this.put({ id: itemId, hasConflict: conflict, hasPushFailure: failure });
+    const claude = open.some((s) => s.source === SuggestionSource.CLAUDE);
+    if (item.hasConflict === conflict && item.hasPushFailure === failure && item.hasSuggestion === claude) return;
+    this.put({ id: itemId, hasConflict: conflict, hasPushFailure: failure, hasSuggestion: claude });
   }
 
   /**
