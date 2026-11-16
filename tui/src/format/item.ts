@@ -22,6 +22,22 @@ export function titleCell(title: string, parent: string, width: number): { title
   return { title, parent: fit(PARENT_MARK + truncate(parent, room), width - displayWidth(title)) };
 }
 
+/** The deepest a row is indented; deeper subtasks line up with it. */
+const MAX_INDENT = 4;
+
+/**
+ * What goes before a row's title in a folded list (design 2.2): a
+ * subtask's indent and "└ ", then, on a parent that heads a group, "▸ "
+ * collapsed or "▾ " expanded. Empty for a row in no group.
+ */
+export function treePrefix(row: { depth: number; kids: number; open: boolean }): string {
+  const indent = row.depth ? `${"  ".repeat(Math.min(row.depth, MAX_INDENT) - 1)}└ ` : "";
+  return indent + (row.kids ? (row.open ? "▾ " : "▸ ") : "");
+}
+
+/** The markers cell with a collapsed parent's hidden count first ("⋯41 🔁"). */
+export const withHidden = (markers: string, hidden: number): string => (hidden ? [`⋯${hidden}`, markers].filter(Boolean).join(" ") : markers);
+
 /** The waiting cell in exactly `width` cells: a long name cut, the age kept ("⧗the acco… 3d"). */
 export function fitWaiting(cells: Pick<RowCells, "waiting" | "waitingAge">, width: number): string {
   const { waiting, waitingAge: age } = cells;

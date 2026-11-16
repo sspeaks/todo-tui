@@ -197,6 +197,8 @@ export interface UiState {
   readonly visual?: Visual;
   /** The current tab's `/` narrowing; cleared on a tab switch. */
   readonly narrow?: Narrow;
+  /** The parents expanded, their subtasks all shown (f, F); every other parent is collapsed. Saved in folds.json. */
+  readonly expanded: ReadonlySet<string>;
   /** The :search tab, after the views, while open: its query, and the tab esc goes back to. */
   readonly search?: { readonly query: string; readonly from?: TabId };
   readonly mode: Mode;
@@ -224,6 +226,7 @@ export const noMarks: ReadonlySet<string> = new Set();
 export const initialUiState = (size = { columns: 80, rows: 24 }): UiState => ({
   lists: new Map(),
   marks: noMarks,
+  expanded: noMarks,
   mode: normalMode,
   overlay: { kind: "none" },
   focus: "list",

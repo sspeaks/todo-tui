@@ -10,6 +10,8 @@
       "half_page_up",
       "focus_toggle",
       "open_detail",
+      "toggle_fold",
+      "toggle_fold_all",
       "back",
       "view_1",
       "view_2",

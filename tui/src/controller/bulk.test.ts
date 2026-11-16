@@ -261,7 +261,7 @@ describe("bulk actions", () => {
   it("dd with marks asks “Delete N items?” and deletes them in one op, a marked subtask with its marked parent", async () => {
     const parent = item("parent");
     const t = await setup(fakeDaemon([parent, item("child", { parentId: parent.id }), item("other"), item("kept")]));
-    await t.c.press("mmm");
+    await t.c.press("Fmmm");
     await t.c.press("dd");
     expect(t.mode()).toMatchObject({ kind: "confirm", text: "Delete 3 items? y/N" });
     // Any other key cancels.
@@ -281,9 +281,10 @@ describe("bulk actions", () => {
     const t = await setup(
       fakeDaemon([a, b, item("a.1", { parentId: a.id }), item("a.2", { parentId: a.id, status: Status.DONE }), item("b.1", { parentId: b.id }), item("c")]),
     );
-    expect(t.titles()).toEqual(["a", "b", "a.1", "b.1", "c"]);
+    await t.c.press("F");
+    expect(t.titles()).toEqual(["a", "a.1", "b", "b.1", "c"]);
     // a and b marked, and b.1: a's two subtasks (one done) go with it; b.1 is counted as marked.
-    await t.c.press("mmjm");
+    await t.c.press("mjmm");
     await t.c.press("dd");
     expect(t.mode()).toMatchObject({ kind: "confirm", text: "Delete 3 items and their 2 subtasks? y/N" });
     await t.c.press("y");

@@ -23,6 +23,8 @@ export type Action =
   | { type: "quit" }
   | { type: "suspend" }
   | { type: "narrow" }
+  | { type: "toggle_fold" }
+  | { type: "toggle_fold_all" }
   | { type: "quick_add"; child: boolean }
   | { type: "prompt"; prompt: PromptKind }
   | { type: "edit_description" }
@@ -93,6 +95,8 @@ export const BINDINGS: readonly Binding[] = [
   { id: "half_page_up", keys: ["ctrl+u", "pageup"], action: { type: "half_page", dir: -1 }, section: "Navigation", help: "Half a page up" },
   { id: "focus_toggle", keys: ["tab"], action: { type: "focus_toggle" }, section: "Navigation", help: "Focus list ↔ detail" },
   { id: "open_detail", keys: ["enter"], action: { type: "open_detail" }, section: "Navigation", help: "Open the detail" },
+  { id: "toggle_fold", keys: ["f"], action: { type: "toggle_fold" }, section: "Navigation", help: "Fold or unfold this parent's subtasks (on a subtask: fold its parent)" },
+  { id: "toggle_fold_all", keys: ["F"], action: { type: "toggle_fold_all" }, section: "Navigation", help: "Unfold every parent here, or fold them all if all are open" },
   { id: "back", keys: ["esc"], action: { type: "back" }, section: "Navigation", help: "Back: close the detail, end V, clear /, the marks" },
   ...Array.from({ length: 9 }, (_, i): Binding => ({
     id: `view_${i + 1}`,

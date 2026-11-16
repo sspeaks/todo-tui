@@ -29,6 +29,7 @@ import { applyOverrides, keyFor } from "../keys/overrides.js";
 import { altInLine, editLine, emptyLine, insert, type LineState, lineOf } from "../keys/line-editor.js";
 import { altKey, isChar, type KeyToken, keyLabel, parseKeys, sequenceLabel, tokenize } from "../keys/tokenize.js";
 import { buildTrie, continuations, step, type TrieNode } from "../keys/trie.js";
+import { type Folded, foldRows, foldsIn, groupHeads, shownRows } from "../state/fold.js";
 import { layout } from "../state/layout.js";
 import { anchorIndex, markedInOrder, pruneMarks, rangeMarks, toggleMark } from "../state/marks.js";
 import { halfPage, initialList, type ListState, listOf, move, reconcile, type Resolved, sameList, select } from "../state/selection.js";
@@ -44,6 +45,7 @@ import { stopSelf } from "./job.js";
 import { DEFAULT_TIMING, Pipeline, type Timing } from "./pipeline.js";
 import { Prompts } from "./prompts.js";
 import { type ExportFs, Exporter } from "./export.js";
+import { FoldsFile, type FoldsFs } from "./folds.js";
 import { type Clipboard, systemClipboard } from "./clipboard.js";
 import { Meetings, type UrlOpener } from "./meeting.js";
 import { Sync, type SyncClient } from "./sync.js";
@@ -72,8 +74,10 @@ export interface ControllerOptions {
   timing?: Partial<Timing>;
   /** E's editor (default: $VISUAL / $EDITOR through the shell's suspendTerminal). */
   editor?: EditorRunner;
-  /** Where E keeps a description it could not save, under recovered/ (default: the state dir, paths.ts). */
+  /** Where E keeps a description it could not save, under recovered/, and folds.json (default: the state dir, paths.ts). */
   stateDir?: string;
+  /** folds.json's files (tests). */
+  foldsFs?: FoldsFs;
   /** ctrl-z: stops the process as a shell job, resolving once it continues; false when nothing stopped it (default: job.ts). */
   stopProcess?: () => Promise<boolean>;
   /** The default bindings, before config's [keymap] (default: BINDINGS). */
@@ -146,6 +150,7 @@ export class Controller {
   readonly suggestions: Suggestions;
   readonly refine: Refine;
   readonly link: Link;
+  private readonly folds: FoldsFile;
   /** The Suggestions the last sync saw, to tell one that arrives. */
   private knownSuggestions: ReadonlySet<string> = new Set();
   /** The NOT_MINE question's answer, while it is asked. */
@@ -195,11 +200,9 @@ export class Controller {
     this.quickAdd = new QuickAdd(this);
     this.narrowing = new Narrowing(this);
     const stateDir = opts.stateDir;
-    this.editor = new DescriptionEditor(
-      this,
-      opts.editor ?? systemEditor(() => this.suspendTerminal),
-      () => stateDir ?? resolvePaths(envFromProcess()).logs,
-    );
+    const dir = () => stateDir ?? resolvePaths(envFromProcess()).logs;
+    this.editor = new DescriptionEditor(this, opts.editor ?? systemEditor(() => this.suspendTerminal), dir);
+    this.folds = new FoldsFile(dir, opts.foldsFs);
     this.stopProcess = opts.stopProcess ?? (() => stopSelf());
     this.clipboard = opts.clipboard ?? systemClipboard();
     this.meetings = new Meetings(this, opts.openUrl);
@@ -212,6 +215,8 @@ export class Controller {
   /** Observes the store: the tabs, the current view, the counts and the undo state; starts the midnight poll. */
   start(): void {
     if (this.stops.length) return;
+    const saved = this.folds.load();
+    if (saved.length) this.ui.setState((s) => ({ ...s, expanded: new Set([...saved, ...s.expanded]) }));
     this.stops.push(this.store.subscribe(() => this.sync()));
     // The tab badges and the daemon's today, and the undo hint.
     this.stops.push(this.store.subscribeCounts(() => {}));
@@ -222,6 +227,7 @@ export class Controller {
   }
 
   stop(): void {
+    this.folds.flush();
     for (const stop of this.stops.splice(0)) stop();
     this.watched?.stop();
     this.watched = undefined;
@@ -584,13 +590,21 @@ export class Controller {
     return { tab, snap, ids };
   }
 
-  /** The current tab and the rows it lists: narrowed, while `/` narrows it. */
+  /** The current tab and the rows it shows: narrowed, while `/` narrows it, and folded (design 2.2). */
   private current(): { tab: TabId; snap: ViewSnapshot; ids: readonly string[] } | undefined {
     const { tab, narrow } = this.state;
-    return tab === undefined ? undefined : this.rows(tab, narrow?.shown);
+    if (tab === undefined) return undefined;
+    const { snap } = this.rows(tab, narrow?.shown);
+    return { tab, snap, ids: this.folded(tab, snap).ids };
   }
 
-  /** The current tab's own rows, never narrowed: the marks follow these. */
+  /** A tab's rows as shown: subtasks under their parent, folded unless `/` narrows it or it is a search. */
+  folded(tab: TabId, snap: ViewSnapshot): Folded {
+    const narrowed = this.state.tab === tab ? this.state.narrow?.shown : undefined;
+    return shownRows(snap.items, { expanded: this.state.expanded, today: this.today(), fold: foldsIn(tab, narrowed) });
+  }
+
+  /** The current tab's own rows, never narrowed or folded: the marks follow these. */
   private base(): { tab: TabId; snap: ViewSnapshot; ids: readonly string[] } | undefined {
     const { tab } = this.state;
     return tab === undefined ? undefined : this.rows(tab);
@@ -986,6 +1000,10 @@ export class Controller {
         return this.quit();
       case "suspend":
         return this.suspendJob();
+      case "toggle_fold":
+        return this.toggleFold();
+      case "toggle_fold_all":
+        return this.toggleFoldAll();
       case "narrow":
         // In the help, `/` searches it.
         return this.state.mode.kind === "help" ? this.setMode(openHelpSearch(this.state.mode)) : this.narrowing.open();
@@ -1061,6 +1079,68 @@ export class Controller {
     if (!cur || id === undefined) return;
     this.ui.setState((s) => ({ ...s, visual: undefined, marks: toggleMark(s.marks, id) }));
     this.setList(cur.tab, listOf(move(this.listState(cur.tab), cur.ids, this.height, 1)));
+  }
+
+  /**
+   * f: folds or unfolds the selected parent's subtasks; on a subtask
+   * shown under its parent, folds the parent and selects it. Only where
+   * the rows fold (not under `/` or on a search, which show every match).
+   */
+  private toggleFold(): void {
+    const cur = this.current();
+    const id = this.selectedId();
+    if (!cur || id === undefined) return;
+    if (!foldsIn(cur.tab, this.state.narrow?.shown)) return this.toast("info", "Every match is shown here: nothing folds");
+    const rows = this.folded(cur.tab, cur.snap).rows;
+    const at = rows.findIndex((r) => r.item.id === id);
+    const row = rows[at];
+    if (!row) return;
+    if (row.kids) return this.setExpanded(row.open ? [] : [id], row.open ? [id] : []);
+    if (!row.depth) return this.toast("info", "No subtasks here to fold");
+    // The parent is the nearest row above, one level up.
+    const parent = rows.slice(0, at).findLast((r) => r.depth === row.depth - 1);
+    if (!parent) return;
+    this.setExpanded([], [parent.item.id]);
+    this.selectId(parent.item.id);
+  }
+
+  /** F: unfolds every parent in the tab, or, when every one is open already, folds them all. */
+  private toggleFoldAll(): void {
+    const cur = this.current();
+    if (!cur || !foldsIn(cur.tab, this.state.narrow?.shown)) return;
+    const heads = groupHeads(foldRows(cur.snap.items, { expanded: new Set(cur.snap.items.map((i) => i.id)), today: this.today(), fold: true }).rows);
+    if (!heads.length) return this.toast("info", "No subtasks here to fold");
+    const selected = this.selectedId();
+    const allOpen = heads.every((id) => this.state.expanded.has(id));
+    this.setExpanded(allOpen ? [] : heads, allOpen ? heads : []);
+    // Folding hides rows: the selection goes up to the parent it was under.
+    if (allOpen && selected !== undefined && !this.currentIds().includes(selected)) {
+      const parents = new Map(cur.snap.items.map((i) => [i.id, i.parentId]));
+      for (let p = parents.get(selected); p !== undefined; p = parents.get(p)) {
+        if (this.currentIds().includes(p)) return this.selectId(p);
+      }
+    }
+  }
+
+  /** Expands `open` and collapses `close`, and saves the set (folds.json). */
+  private setExpanded(open: readonly string[], close: readonly string[]): void {
+    this.ui.setState((s) => {
+      const expanded = new Set(s.expanded);
+      for (const id of close) expanded.delete(id);
+      // Re-added last, so the newest are the ones kept past MAX_EXPANDED.
+      for (const id of open) {
+        expanded.delete(id);
+        expanded.add(id);
+      }
+      return { ...s, expanded };
+    });
+    this.folds.save(this.state.expanded);
+    this.sync();
+  }
+
+  /** Unfolds `id` (A adding a subtask under it, so the new one shows). */
+  expand(id: string): void {
+    if (!this.state.expanded.has(id)) this.setExpanded([id], []);
   }
 
   /** V: starts marking the rows between here and the selection as it moves; V again ends it, keeping the marks. */

@@ -95,10 +95,10 @@ function hints(s: UiState): string {
   }
 }
 
-/** "3 marked", or "3 marked (1 hidden)" while `/` hides some. */
-function marksLabel(marks: ReadonlySet<string>, listed: readonly { id: string }[], narrowed: boolean): string {
+/** "3 marked", or "3 marked (1 hidden)" while `/` or a folded parent hides some. */
+function marksLabel(marks: ReadonlySet<string>, shown: readonly string[]): string {
   if (!marks.size) return "";
-  const hidden = narrowed ? marks.size - listed.filter((i) => marks.has(i.id)).length : 0;
+  const hidden = marks.size - shown.filter((id) => marks.has(id)).length;
   return `${marks.size} marked${hidden ? ` (${hidden} hidden)` : ""}`;
 }
 
@@ -149,7 +149,8 @@ export function StatusBar({ width }: { width: number }) {
   const busy = state.busy ?? "";
   const narrowed = state.narrow?.shown;
   const rows = listed?.items ?? [];
-  const marks = marksLabel(state.marks, rows, narrowed !== undefined);
+  // The rows shown, folded: `listed` above re-renders this as they change.
+  const marks = marksLabel(state.marks, state.marks.size ? controller.currentIds() : []);
   // In the help, its own search (the list's / is not what is on screen).
   const helpQuery = state.mode.kind === "help" ? state.mode.query : undefined;
   const helpFound = useMemo(

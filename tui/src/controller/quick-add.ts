@@ -118,6 +118,8 @@ export class QuickAdd {
   openChild(): void {
     const parent = this.c.selectedItem();
     if (!parent) return this.c.toast("info", "Select an Item to add a subtask to");
+    // Unfolded, so the subtask shows once it lands under it.
+    this.c.expand(parent.id);
     this.unknown = undefined;
     this.c.setMode({ kind: "quickAdd", parentId: parent.id, parentTitle: parent.title, line: emptyLine });
   }

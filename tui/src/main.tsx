@@ -2,6 +2,7 @@ import { ClientKind, FakeDaemon, LiveStore, connectAny, createClients } from "@t
 import { render } from "ink";
 import { Tui } from "./App.js";
 import { Controller } from "./controller/controller.js";
+import { memoryFoldsFs } from "./controller/folds.js";
 import { sampleItems } from "./sample.js";
 import { virtualTerminal } from "./term.js";
 
@@ -16,7 +17,7 @@ async function smoke(): Promise<number> {
   const daemon = new FakeDaemon(sampleItems(new Date()));
   const store = new LiveStore({ transport: daemon.transport, debounceMs: 5 });
   const clients = createClients(daemon.transport);
-  const controller = new Controller({ store, items: clients.items });
+  const controller = new Controller({ store, items: clients.items, foldsFs: memoryFoldsFs() });
   const term = virtualTerminal(120, 16);
   store.start();
   const app = render(<Tui store={store} clients={clients} controller={controller} />, term.options);

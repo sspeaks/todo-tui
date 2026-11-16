@@ -338,7 +338,10 @@ describe("dd", () => {
     const before = item("before");
     const parent = item("parent");
     const fd = fakeDaemon([before, parent, item("child one", { parentId: parent.id }), item("child two", { parentId: parent.id }), item("after")]);
-    return { t: await setup(fd), parent };
+    const t = await setup(fd);
+    // Unfolded, so the subtasks are rows.
+    await t.c.press("F");
+    return { t, parent };
   }
 
   it("confirms with the subtask count; y deletes the three, selects the same index and toasts the op (hard case 30)", async () => {

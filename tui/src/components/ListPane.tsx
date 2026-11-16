@@ -1,8 +1,9 @@
 import { type Item, errorReason, useConnection, usePeople, useViews } from "@todo-tui/client";
 import { Box, Text } from "ink";
-import { type RowCells, energyGlyph, fitWaiting, priorityLabel, rowCells, statusGlyph, titleCell } from "../format/item.js";
+import { type RowCells, energyGlyph, fitWaiting, priorityLabel, rowCells, statusGlyph, titleCell, treePrefix, withHidden } from "../format/item.js";
 import { displayWidth, fit, singleLine } from "../format/text.js";
 import { ENERGY_PREFIX, GAP, type RowColumns, rowColumns } from "../state/layout.js";
+import type { FoldRow } from "../state/fold.js";
 import { reconcile } from "../state/selection.js";
 import { searchQuery } from "../state/tabs.js";
 import type { TabId } from "../state/types.js";
@@ -27,7 +28,7 @@ const describe = (err: unknown) => (err instanceof Error ? err.message : String(
  * highlight starts from that view's rows.
  */
 export function ListPane({ tab, width, height }: { tab: TabId; width: number; height: number }) {
-  const { snap, ids, list } = useRows(tab);
+  const { snap, rows: shown, ids, list } = useRows(tab);
   const live = useConnection().state === "live";
   const focus = useUi((s) => s.focus);
   const seed = useViews().views.find((v) => v.id === tab)?.seed;
@@ -55,8 +56,8 @@ export function ListPane({ tab, width, height }: { tab: TabId; width: number; he
     body = <Text dimColor wrap="truncate-end">{empty}</Text>;
   } else {
     const r = reconcile(list, ids, height);
-    const rows = snap.items.slice(r.offset, r.offset + height);
-    const cells = rows.map((item) => rowCells(item, today, people));
+    const rows = shown.slice(r.offset, r.offset + height);
+    const cells = rows.map((row) => cellsOf(row, today, people));
     const widest = (pick: (c: RowCells) => string) => Math.max(0, ...cells.map((c) => displayWidth(pick(c))));
     // A cell of margin on the right, before the detail's separator.
     // The parent fills what the title leaves: it never widens a column.
@@ -77,16 +78,17 @@ export function ListPane({ tab, width, height }: { tab: TabId; width: number; he
       },
       energySlot ? ENERGY_PREFIX : undefined,
     );
-    body = rows.map((item, i) => (
+    body = rows.map((row, i) => (
       <Row
-        key={item.id}
-        item={item}
-        cells={cells[i] ?? rowCells(item, today, people)}
+        key={row.item.id}
+        item={row.item}
+        prefix={treePrefix(row)}
+        cells={cells[i] ?? cellsOf(row, today, people)}
         cols={cols}
-        selected={item.id === r.selectedId}
-        marked={marks.has(item.id)}
+        selected={row.item.id === r.selectedId}
+        marked={marks.has(row.item.id)}
         active={focus === "list"}
-        fresh={fresh.has(item.id)}
+        fresh={fresh.has(row.item.id)}
         dim={!live}
         energySlot={energySlot}
       />
@@ -99,10 +101,22 @@ export function ListPane({ tab, width, height }: { tab: TabId; width: number; he
   );
 }
 
+/**
+ * A row's cells, as folded: a subtask under its parent leaves out the
+ * "↳ parent" the row above says, and a collapsed parent says how many rows
+ * it hides.
+ */
+function cellsOf(row: FoldRow, today: number, people: Parameters<typeof rowCells>[2]): RowCells {
+  const cells = rowCells(row.item, today, people);
+  return { ...cells, parent: row.depth ? "" : cells.parent, markers: withHidden(cells.markers, row.hidden) };
+}
+
 const cell = (text: string, width: number) => (width ? " ".repeat(GAP) + fit(text, width) : "");
 
 interface RowProps {
   item: Item;
+  /** The subtask indent and the fold glyph, before the title (treePrefix). */
+  prefix: string;
   cells: RowCells;
   cols: RowColumns;
   selected: boolean;
@@ -117,10 +131,15 @@ interface RowProps {
   energySlot: boolean;
 }
 
-/** One row: "› ○ +3▄ title  ↳ parent  2/5  ^Fri  ⧗dana 3d  ⏸Nov 3" ("›•○" when marked), archived rows dimmed. */
-function Row({ item, cells, cols, selected, marked, active, fresh, dim, energySlot }: RowProps) {
+/**
+ * One row: "› ○ +3▄ title  ↳ parent  2/5  ^Fri  ⧗dana 3d  ⏸Nov 3" ("›•○"
+ * when marked), archived rows dimmed; in a group, "▸ parent … ⋯41" and
+ * "└ subtask".
+ */
+function Row({ item, prefix, cells, cols, selected, marked, active, fresh, dim, energySlot }: RowProps) {
   const archived = item.archived !== undefined;
-  const title = titleCell(singleLine(item.title), cells.parent, cols.title);
+  const lead = fit(prefix, Math.min(displayWidth(prefix), Math.max(0, cols.title - 1)));
+  const title = titleCell(singleLine(item.title), cells.parent, cols.title - displayWidth(lead));
   return (
     <Text
       wrap="truncate-end"
@@ -132,7 +151,8 @@ function Row({ item, cells, cols, selected, marked, active, fresh, dim, energySl
       {selected ? "›" : " "}
       {marked ? "•" : " "}
       {statusGlyph(item.status)} {fit(priorityLabel(item), 3)}
-      {energySlot ? fit(cells.energy, 1) : ""} {title.title}
+      {energySlot ? fit(cells.energy, 1) : ""} {lead ? <Text dimColor>{lead}</Text> : null}
+      {title.title}
       {title.parent ? <Text dimColor>{title.parent}</Text> : null}
       {cell(cells.progress, cols.progress)}
       {cell(cells.key, cols.key)}

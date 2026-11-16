@@ -68,15 +68,15 @@ describe("the shell", () => {
     expect(t.lines()[10]).toMatch(/^NORMAL · ● live .*\? help · : command · q quit$/);
   });
 
-  it("shows a parent's progress and a subtask's parent dim; ticking a subtask moves the count, not the parent", async () => {
+  it("groups a parent's subtasks under it, folded; f unfolds them; ticking a subtask moves the count, not the parent", async () => {
     const ship = item("Ship auth migration", { status: Status.SOMEDAY });
     const fd = fakeDaemon(
       [
         ship,
+        item("Old idea", { status: Status.SOMEDAY }),
         item("write migration", { status: Status.SOMEDAY, parentId: ship.id }),
         item("backfill users", { status: Status.SOMEDAY, parentId: ship.id, dueDate: date(30) }),
         item("dropped idea", { status: Status.CANCELLED, parentId: ship.id }),
-        item("Old idea", { status: Status.SOMEDAY }),
       ],
       { now: clock, timeZone: "UTC" },
     );
@@ -84,29 +84,67 @@ describe("the shell", () => {
     await t.live();
     // Someday sorts by updated_at, so a parent re-emitted for its count must stay put.
     await t.press("5");
-    await t.waitFrame((f) => expect(f).toMatch(/Ship auth migration\s+0\/2/));
+    // Folded: the parent alone, saying how many rows it hides.
+    await t.waitFrame((f) => expect(f).toMatch(/▸ Ship auth migration\s+0\/2\s+⋯2/));
+    expect(t.frame()).not.toContain("write migration");
     const line = (title: string) => t.lines().find((l) => l.includes(title)) ?? "";
-    const order = () =>
+    const titles = () =>
       t
         .lines()
-        .slice(1, 5)
-        .map((l) => l.slice(8, 28).trim())
-        .filter((title) => title !== "" && !title.startsWith("write migration"));
-    const before = order();
-    expect(line("write migration")).toMatch(/write migration {2}↳ Ship auth migration/);
-    expect(line("backfill users")).toMatch(/backfill users {2}↳ Ship auth migration\s+\^Fri/);
+        .slice(1, 6)
+        .map((l) => l.slice(8, 40).trim())
+        .filter(Boolean);
+    const before = titles();
+    t.controller.selectId(ship.id);
+    await t.press("f");
+    // Unfolded: the subtasks under it, indented, with no ↳ (the parent is the row above).
+    await t.waitFrame((f) => expect(f).toMatch(/▾ Ship auth migration/));
+    const at = (title: string) => t.lines().findIndex((l) => l.includes(title));
+    expect([at("write migration"), at("backfill users")].sort()).toEqual([at("Ship auth migration") + 1, at("Ship auth migration") + 2]);
+    expect(line("write migration")).toMatch(/└ write migration$/);
+    expect(line("write migration")).not.toContain("↳");
+    expect(line("backfill users")).toMatch(/└ backfill users\s+\^Fri/);
     const rawLine = (title: string) => t.raw().split("\n").find((l) => l.includes(title)) ?? "";
-    expect(rawLine("write migration")).toContain(`${DIM}  ↳ Ship auth migration`);
+    expect(rawLine("write migration")).toContain(`${DIM}└ `);
     // The progress column lines up with the due column's left neighbours: it never shifts the due.
     expect(line("Ship auth migration").indexOf("0/2")).toBeLessThan(line("backfill users").indexOf("^Fri"));
+    await t.press("f");
+    await t.waitFrame((f) => expect(f).toMatch(/▸ Ship auth migration/));
+    expect(titles()).toEqual(before);
 
     const child = [...fd.daemon.items.values()].find((i) => i.title === "write migration")!;
     // Done, it leaves Someday; the parent keeps its place among the rest.
     await setStatus(fd.clients().items, child.id, Status.DONE);
-    await t.waitFrame((f) => expect(f).toMatch(/Ship auth migration\s+1\/2/));
-    await t.waitFrame(() => expect(t.lines().slice(1, 5).join("\n")).not.toContain("write migration"));
+    await t.waitFrame((f) => expect(f).toMatch(/Ship auth migration\s+1\/2\s+⋯1/));
     // Re-emitted with its updated_at kept, it does not jump to the top.
-    expect(order()).toEqual(before);
+    expect(titles()).toEqual(before);
+  });
+
+  it("shows a subtask whose parent is in another view with its parent dim; a folded parent keeps its hot subtasks", async () => {
+    const ship = item("Ship auth migration", { status: Status.NEXT });
+    const fd = fakeDaemon(
+      [
+        ship,
+        item("write migration", { status: Status.SOMEDAY, parentId: ship.id }),
+        item("backfill users", { status: Status.IN_PROGRESS, parentId: ship.id }),
+        item("verify", { status: Status.NEXT, parentId: ship.id, dueDate: date(26) }),
+        item("later step", { status: Status.NEXT, parentId: ship.id, dueDate: date(30) }),
+      ],
+      { now: clock, timeZone: "UTC" },
+    );
+    const t = renderTui({ daemon: fd, columns: 100, rows: 12, now: clock });
+    await t.live();
+    await t.press("5");
+    await t.waitFrame((f) => expect(f).toMatch(/write migration {2}↳ Ship auth migration/));
+    const rawLine = (title: string) => t.raw().split("\n").find((l) => l.includes(title)) ?? "";
+    expect(rawLine("write migration")).toContain(`${DIM}  ↳ Ship auth migration`);
+    // Next: the parent folded, its in-progress and due-today subtasks still under it; the one due Friday hidden.
+    await t.press("3");
+    await t.waitFrame((f) => expect(f).toMatch(/▸ Ship auth migration.*⋯1/));
+    const at = t.lines().findIndex((l) => l.includes("Ship auth migration"));
+    expect(t.lines()[at + 1]).toMatch(/└ (backfill users|verify)/);
+    expect(t.lines()[at + 2]).toMatch(/└ (backfill users|verify)/);
+    expect(t.frame()).not.toContain("later step");
   });
 
   it("keeps the Waiting view's waiting column when one name is long: the name is cut, the age kept", async () => {
@@ -530,7 +568,8 @@ describe("the detail pane", () => {
     expect(raw).not.toContain("\x07");
     expect(raw.split("\n").find((l) => l.includes("line two"))).not.toContain(RED);
 
-    await t.press("j");
+    // Unfolded, so kid one is the row after its parent.
+    await t.press("Fj");
     await t.waitFrame((x) => expect(x).toMatch(/Parent {4}○ parent open/));
     // This row's parent is done, so in no view: it is fetched.
     expect(t.store.getItem(done.id)).toBeUndefined();
@@ -618,6 +657,8 @@ describe("the detail pane", () => {
     const t = renderTui({ daemon: fd, columns: 120, rows: 30 });
     await t.live();
     await t.waitFrame((f) => expect(f).toMatch(/│ the parent/));
+    await t.press("F");
+    await t.waitFrame((f) => expect(f).toMatch(/└ the child/));
     const from = t.term.stdout.frames.length;
     t.type("j");
     await t.waitFrame((f) => expect(f).toMatch(/│ the child/));

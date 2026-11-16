@@ -3,6 +3,7 @@ import { expect, type Mock, vi } from "vitest";
 import { type FakeDaemonHandle, fakeDaemon, rows } from "../fake.test-util.js";
 import { initialList } from "../state/selection.js";
 import { Controller, type ControllerOptions } from "./controller.js";
+import { memoryFoldsFs } from "./folds.js";
 import type { Timing } from "./pipeline.js";
 
 const running: { c: Controller; store: LiveStore }[] = [];
@@ -24,7 +25,7 @@ export interface SetupOptions {
   /** The ItemService client actions call (default: the daemon's), e.g. one that holds or fails calls. */
   items?: (items: ItemsClient) => ItemsClient;
   /** E's editor, the state dir, ctrl-z's stop. */
-  controller?: Pick<ControllerOptions, "editor" | "stateDir" | "stopProcess" | "views" | "exportFs" | "clipboard" | "openUrl">;
+  controller?: Pick<ControllerOptions, "editor" | "stateDir" | "stopProcess" | "views" | "exportFs" | "clipboard" | "openUrl" | "foldsFs">;
 }
 
 /** A started controller over FakeDaemon, 100×30 (a 27-row list), on the first tab with its rows loaded. */
@@ -33,7 +34,8 @@ export async function setup(fd: FakeDaemonHandle = fakeDaemon(rows(5)), opts: Se
   const store = fd.store(opts.store);
   const daemonItems = fd.clients().items;
   const items = opts.items ? opts.items(daemonItems) : daemonItems;
-  const c = new Controller({ store, items, ...(now && { now }), ...(timing && { timing }), ...opts.controller });
+  // folds.json in memory, unless the test brings its own: never the real state dir.
+  const c = new Controller({ store, items, foldsFs: memoryFoldsFs(), ...(now && { now }), ...(timing && { timing }), ...opts.controller });
   running.push({ c, store });
   const quit: Mock<() => void> = vi.fn();
   c.onQuit = quit;

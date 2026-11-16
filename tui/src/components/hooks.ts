@@ -5,6 +5,7 @@ import { type ViewQuery, type ViewSnapshot, useLiveStore, useStatusCounts, useVi
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Controller } from "../controller/controller.js";
 import { dayOf, localDay } from "../format/dates.js";
+import { type FoldRow, foldsIn, shownRows } from "../state/fold.js";
 import { initialList, type ListState } from "../state/selection.js";
 import { tabQuery } from "../state/tabs.js";
 import type { TabId, UiState } from "../state/types.js";
@@ -23,13 +24,15 @@ export function useUi<T>(select: (s: UiState) => T): T {
   return useSyncExternalStore(ui.subscribe, () => select(ui.getState()));
 }
 
-/** A tab's rows as listed (narrowed while `/` narrows it), their ids, and its stored selection. */
-export function useRows(tab: TabId): { snap: ViewSnapshot; ids: readonly string[]; list: ListState } {
+/** A tab's rows as shown (narrowed while `/` narrows it, folded, design 2.2), their ids, and its stored selection. */
+export function useRows(tab: TabId): { snap: ViewSnapshot; rows: readonly FoldRow[]; ids: readonly string[]; list: ListState } {
   const narrow = useUi((s) => (s.tab === tab ? s.narrow?.shown : undefined));
   const snap = useView(tabQuery(tab, narrow));
-  const ids = useMemo(() => snap.items.map((i) => i.id), [snap.items]);
+  const expanded = useUi((s) => s.expanded);
+  const today = useToday();
+  const { rows, ids } = shownRows(snap.items, { expanded, today, fold: foldsIn(tab, narrow) });
   const list = useUi((s) => s.lists.get(tab)) ?? initialList;
-  return { snap, ids, list };
+  return { snap, rows, ids, list };
 }
 
 /** The daemon's today as a day number (the local date until the counts load): relative labels count from it. */
