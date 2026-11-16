@@ -82,6 +82,8 @@ pub struct SuggestionRecord {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub patches: Vec<PatchRecord>,
+    /// Claude's questions (M15), a JSON list as stored.
+    pub questions_json: Option<String>,
 }
 
 /// A `suggestion_patches` row, as stored (its `ord` is its place).
@@ -246,7 +248,8 @@ pub(crate) fn export_tx(conn: &Connection, history: bool) -> Result<Export> {
     }
     {
         let mut stmt = tx.prepare(
-            "SELECT id, item_id, kind, source, rationale, error, state, created_at, updated_at
+            "SELECT id, item_id, kind, source, rationale, error, state, created_at, updated_at,
+                    questions
              FROM suggestions ORDER BY created_at, id",
         )?;
         let mut patches = tx.prepare(
@@ -278,6 +281,7 @@ pub(crate) fn export_tx(conn: &Connection, history: bool) -> Result<Export> {
                 created_at: ts_from_sql(row.get(7)?)?,
                 updated_at: ts_from_sql(row.get(8)?)?,
                 patches: list,
+                questions_json: row.get(9)?,
             })));
         }
     }
@@ -585,8 +589,8 @@ fn put(conn: &Connection, row: ExportRow, items: &mut u64) -> Result<()> {
         ExportRow::Suggestion(s) => {
             conn.execute(
                 "INSERT INTO suggestions (id, item_id, kind, source, rationale, error, state,
-                                          created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                          created_at, updated_at, questions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     s.id,
                     s.item_id,
@@ -596,7 +600,8 @@ fn put(conn: &Connection, row: ExportRow, items: &mut u64) -> Result<()> {
                     s.error,
                     s.state,
                     ts_to_sql(s.created_at)?,
-                    ts_to_sql(s.updated_at)?
+                    ts_to_sql(s.updated_at)?,
+                    s.questions_json
                 ],
             )?;
             for (ord, p) in s.patches.iter().enumerate() {

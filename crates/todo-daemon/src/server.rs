@@ -73,6 +73,9 @@ pub struct DaemonOptions {
     /// What runs the assistant's tasks: the person's Claude Code CLI, or a
     /// stand-in for tests (never a real Claude call in a test).
     pub assistant: crate::assistant::Run,
+    /// How long a capture's refine waits after each failed try (1, 5 and
+    /// 30 min, ADR-0012); tests shorten them.
+    pub refine_retry: [Duration; 3],
 }
 
 impl std::fmt::Debug for DaemonOptions {
@@ -99,6 +102,7 @@ impl Default for DaemonOptions {
             heartbeat: crate::service::watch::HEARTBEAT,
             scheduler_panics: 0,
             assistant: crate::assistant::claude_code(),
+            refine_retry: crate::assistant::RETRY,
         }
     }
 }
@@ -241,7 +245,8 @@ impl Daemon {
         if let Err(e) = store.abandon_jobs(jiff::Timestamp::now()).await {
             tracing::warn!(error = %e, "failing the assistant's abandoned jobs failed");
         }
-        spool::import_logged(&paths, &store).await;
+        let queue = crate::assistant::Queue::default();
+        spool::import_logged(&paths, &store, &config, &queue).await;
         let backoff = Backoff {
             first: options.restart_after,
             max: options.restart_after.max(Backoff::default().max),
@@ -249,10 +254,13 @@ impl Daemon {
         };
         let spool = {
             let (paths, store, stop) = (paths.clone(), store.clone(), shutdown.signal());
+            let (config, queue) = (config.clone(), queue.clone());
             spawn_supervised("spool", shutdown.signal(), backoff, move || {
                 spool::run(
                     paths.clone(),
                     store.clone(),
+                    config.clone(),
+                    queue.clone(),
                     stop.clone(),
                     options.spool_interval,
                 )
@@ -299,20 +307,22 @@ impl Daemon {
                 )
             })
         };
-        let (queue, jobs) = crate::assistant::Queue::new();
         let assistant = {
-            let (store, config, run, stop) = (
+            let (store, config, run, queue, stop) = (
                 store.clone(),
                 config.clone(),
                 options.assistant.clone(),
+                queue.clone(),
                 shutdown.signal(),
             );
+            let retry = options.refine_retry;
             spawn_supervised("assistant", shutdown.signal(), backoff, move || {
                 crate::assistant::run(
                     store.clone(),
                     config.clone(),
                     run.clone(),
-                    jobs.clone(),
+                    queue.clone(),
+                    retry,
                     stop.clone(),
                 )
             })

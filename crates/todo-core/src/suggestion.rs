@@ -67,5 +67,7 @@ pub struct Suggestion {
     pub error: Option<String>,
     pub state: SuggestionState,
     pub patches: Vec<Patch>,
+    /// `refine` (M15): what Claude asks, when the text is too unclear.
+    pub questions: Vec<String>,
     pub created_at: Timestamp,
 }

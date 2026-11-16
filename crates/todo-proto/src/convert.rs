@@ -688,6 +688,7 @@ impl From<&core::Item> for v1::Item {
             pending_fields: d.pending_fields.iter().map(|f| f.to_i32()).collect(),
             has_conflict: d.has_conflict,
             has_push_failure: d.has_push_failure,
+            has_suggestion: d.has_suggestion,
             description_lossy: d.description_lossy,
             description_dirty: d.description_dirty,
             staleness: (!d.staleness.is_empty()).then(|| (&d.staleness).into()),
@@ -804,6 +805,7 @@ impl TryFrom<&v1::Item> for core::Item {
                     .collect(),
                 has_conflict: p.has_conflict,
                 has_push_failure: p.has_push_failure,
+                has_suggestion: p.has_suggestion,
                 description_lossy: p.description_lossy,
                 description_dirty: p.description_dirty,
                 staleness: p
@@ -927,6 +929,7 @@ impl From<&core::suggestion::Suggestion> for v1::Suggestion {
                 })
                 .collect(),
             created_at: Some(timestamp_to_proto(s.created_at)),
+            questions: s.questions.clone(),
         }
     }
 }

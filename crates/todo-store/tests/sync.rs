@@ -18,6 +18,14 @@ fn ts(s: i64) -> Timestamp {
 
 const TODAY: Date = date(2026, 11, 4);
 
+/// What migration 0013 added, taken away, for tests that run the migrations
+/// since an older version again.
+const UNDO_0013: &str = "DROP INDEX assistant_jobs_runnable; DROP TABLE assistant_calls;
+    ALTER TABLE assistant_jobs DROP COLUMN trigger; ALTER TABLE assistant_jobs DROP COLUMN not_before;
+    ALTER TABLE assistant_jobs DROP COLUMN attempts; ALTER TABLE assistant_jobs DROP COLUMN answers_for;
+    ALTER TABLE assistant_jobs DROP COLUMN answers; ALTER TABLE suggestions DROP COLUMN questions;
+    ALTER TABLE items DROP COLUMN has_suggestion;";
+
 fn open() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("todo.db")).unwrap();
@@ -2571,9 +2579,9 @@ async fn the_markdown_migration_reads_linked_items_again() {
     // (0010's and 0012's tables dropped, as they would not yet exist).
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.pragma_update(None, "user_version", 8).unwrap();
-    conn.execute_batch(
-        "DROP TABLE assistant_jobs; DROP TABLE person_identities; DROP TABLE people;",
-    )
+    conn.execute_batch(&format!(
+        "{UNDO_0013} DROP TABLE assistant_jobs; DROP TABLE person_identities; DROP TABLE people;"
+    ))
     .unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
@@ -2683,9 +2691,9 @@ async fn the_assistant_migration_keeps_sync_suggestions_and_takes_claudes() {
     // As at version 9: 0010 rebuilds suggestions with what it holds.
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.pragma_update(None, "user_version", 9).unwrap();
-    conn.execute_batch(
-        "DROP TABLE assistant_jobs; DROP TABLE person_identities; DROP TABLE people;",
-    )
+    conn.execute_batch(&format!(
+        "{UNDO_0013} DROP TABLE assistant_jobs; DROP TABLE person_identities; DROP TABLE people;"
+    ))
     .unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
@@ -2728,8 +2736,11 @@ async fn the_assistant_migration_keeps_sync_suggestions_and_takes_claudes() {
                     FieldValue::Priority(Priority::None),
                     FieldValue::Priority(Priority::High),
                 )],
+                questions: Vec::new(),
+                input_hash: None,
             }],
             ts(9_003),
+            TODAY,
         )
         .await
         .unwrap();
@@ -2771,6 +2782,7 @@ async fn local_todo(
             spool_id: None,
             now: ts(500),
             today: TODAY,
+            auto_refine: None,
         })
         .await
         .unwrap();
@@ -2983,6 +2995,7 @@ async fn capture_links_waiting_on_to_the_one_person_it_names() {
         spool_id: None,
         now: ts(2_000),
         today: TODAY,
+        auto_refine: None,
     };
     let (item, _) = store.capture(capture("ping ~dana")).await.unwrap();
     assert_eq!(
@@ -3047,12 +3060,12 @@ async fn migration_12_reads_linked_items_again() {
     {
         // Back to version 11: no people tables, the assignee as text.
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "DROP TABLE person_identities; DROP TABLE people;
+        conn.execute_batch(&format!(
+            "{UNDO_0013} DROP TABLE person_identities; DROP TABLE people;
              UPDATE items SET assignee_person_id = NULL, assignee_text = 'Dana Example',
                               remote_last_pulled_version = 200000000000;
-             PRAGMA user_version = 11;",
-        )
+             PRAGMA user_version = 11;"
+        ))
         .unwrap();
     }
     let store = Store::open(&path).unwrap();

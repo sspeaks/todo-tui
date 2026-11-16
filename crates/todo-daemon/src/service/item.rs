@@ -140,6 +140,11 @@ impl ItemService for Items {
             spool_id,
             now: reference.timestamp(),
             today: now.date(),
+            auto_refine: crate::assistant::auto_refine(
+                &self.0.config,
+                created_via,
+                now.timestamp(),
+            ),
         };
         let (item, result) = self
             .0
@@ -148,6 +153,7 @@ impl ItemService for Items {
             .await
             .map_err(|e| error::mutation(e, &Shape::Capture, &[]))?;
         self.0.wake.poke();
+        self.0.assistant.wake();
         // A replay returns the Item the original request created at its
         // reference time, so the draft is the text as parsed then; who it
         // waits on is the Item's own, matched in the capture's transaction.

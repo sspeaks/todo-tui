@@ -304,6 +304,7 @@ impl From<&Config> for v1::ConfigSnapshot {
                     .as_ref()
                     .map(|a| a.model.clone())
                     .unwrap_or_default(),
+                auto_refine: c.assistant.as_ref().is_some_and(|a| a.auto_refine),
             }),
             l48: Some(v1::L48Config {
                 window_days: c.l48.window_days,
@@ -924,9 +925,26 @@ impl<'a> Reader<'a> {
                         "must be a whole number of seconds from 5 to 600; using 120",
                     ),
                 },
-                "auto_refine" | "models" => {
-                    self.warn(path, "not used yet: refine runs on request (space r)")
-                }
+                "auto_refine" => match text {
+                    Some("auto") => a.auto_refine = true,
+                    Some("on_request") => a.auto_refine = false,
+                    _ => self.warn(
+                        path,
+                        "must be \"auto\" or \"on_request\"; using \"on_request\"",
+                    ),
+                },
+                "auto_refine_after_seconds" => match value
+                    .as_integer()
+                    .and_then(|v| u64::try_from(v).ok())
+                    .filter(|&v| (1..=600).contains(&v))
+                {
+                    Some(t) => a.auto_refine_after = std::time::Duration::from_secs(t),
+                    None => self.warn(
+                        path,
+                        "must be a whole number of seconds from 1 to 600; using 30",
+                    ),
+                },
+                "models" => self.warn(path, "not used yet: one model for every task (model)"),
                 _ => self.warn(path, "unknown key; ignored"),
             }
         }
@@ -1186,6 +1204,10 @@ pub struct Assistant {
     /// (design 6.10).
     pub include_private_notes: bool,
     pub timeout: std::time::Duration,
+    /// `auto_refine = "auto"` (ADR-0012): a person's capture is refined by
+    /// itself, `auto_refine_after` later.
+    pub auto_refine: bool,
+    pub auto_refine_after: std::time::Duration,
 }
 
 impl Default for Assistant {
@@ -1196,6 +1218,8 @@ impl Default for Assistant {
             style_notes: String::new(),
             include_private_notes: false,
             timeout: std::time::Duration::from_secs(120),
+            auto_refine: false,
+            auto_refine_after: std::time::Duration::from_secs(30),
         }
     }
 }
@@ -1714,9 +1738,11 @@ model = \"m\""
         let on = parse(
             "[assistant]\nprovider = \"claude_code\"\nmodel = \"claude-haiku-5-5\"\n\
              claude_bin = \"/opt/claude\"\nstyle_notes = \"short titles\"\n\
-             include_private_notes = true\ntimeout_seconds = 30\n",
+             include_private_notes = true\ntimeout_seconds = 30\nauto_refine = \"auto\"\n\
+             auto_refine_after_seconds = 5\n",
         );
         let a = on.assistant.as_ref().unwrap();
+        assert_eq!((a.auto_refine, a.auto_refine_after.as_secs()), (true, 5));
         assert_eq!(
             (
                 a.claude_bin.to_str(),
@@ -1736,17 +1762,27 @@ model = \"m\""
         assert_eq!(on.warnings, vec![]);
         let served = v1::ConfigSnapshot::from(&on).assistant.unwrap();
         assert_eq!(
-            (served.provider.as_str(), served.model.as_str()),
-            ("claude_code", "claude-haiku-5-5")
+            (
+                served.provider.as_str(),
+                served.model.as_str(),
+                served.auto_refine
+            ),
+            ("claude_code", "claude-haiku-5-5", true)
         );
+        // On request by default.
+        let plain = parse("[assistant]\nprovider = \"claude_code\"");
+        let a = plain.assistant.as_ref().unwrap();
+        assert_eq!((a.auto_refine, a.auto_refine_after.as_secs()), (false, 30));
         assert_eq!(
             warnings(
-                "[assistant]\nprovider = \"api\"\ntimeout_seconds = 1\nauto_refine = \"auto\""
+                "[assistant]\nprovider = \"api\"\ntimeout_seconds = 1\nauto_refine = \"always\"\n\
+                 auto_refine_after_seconds = 0"
             ),
             [
                 "assistant.provider: \"api\" is not built yet; use \"claude_code\" (Claude Code's CLI)",
                 "assistant.timeout_seconds: must be a whole number of seconds from 5 to 600; using 120",
-                "assistant.auto_refine: not used yet: refine runs on request (space r)",
+                "assistant.auto_refine: must be \"auto\" or \"on_request\"; using \"on_request\"",
+                "assistant.auto_refine_after_seconds: must be a whole number of seconds from 1 to 600; using 30",
             ]
         );
     }

@@ -22,6 +22,9 @@ message Suggestion {
   SuggestionState state = 7;
   repeated Patch patches = 8;
   google.protobuf.Timestamp created_at = 9;
+  // refine (M15): what Claude asks, when the text is too unclear to propose
+  // from; at most 3. AssistantService.Answer answers them.
+  repeated string questions = 10;
 }
 
 // One checkbox: set `field` to `new` while it still holds `expected_old`.

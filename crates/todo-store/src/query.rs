@@ -162,6 +162,7 @@ fn col(field: ItemField) -> Col {
         F::PendingFields => Set("pending_fields"),
         F::HasConflict => V("has_conflict"),
         F::HasPushFailure => V("has_push_failure"),
+        F::HasSuggestion => V("has_suggestion"),
         F::DescriptionLossy => V("description_lossy"),
         F::DescriptionDirty => V("description_dirty"),
         F::Staleness => Presence(

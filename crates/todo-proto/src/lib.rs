@@ -67,5 +67,8 @@ pub const FILE_DESCRIPTOR_SET: &[u8] =
 /// (ListPeople, GetPerson, SearchDirectory, AddPerson), Change.person, the
 /// export's person record, and CaptureDraft.waiting_person and
 /// waiting_matches; an assignee, reporter or waiting.on of a known person
-/// is their person_id.
-pub const API_MINOR: u32 = 28;
+/// is their person_id. 29 added auto refine and Claude's questions
+/// (ADR-0012): Item.has_suggestion (ITEM_FIELD_HAS_SUGGESTION),
+/// Suggestion.questions, AssistantService.Answer, and AssistantJob's
+/// trigger, attempts and next_attempt_at; [assistant] auto_refine is read.
+pub const API_MINOR: u32 = 29;

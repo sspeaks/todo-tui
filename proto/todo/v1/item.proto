@@ -111,7 +111,10 @@ message Item {
   // The parent's title, whenever parent_id is set (the parent may be
   // deleted).
   optional string parent_title = 86;
-  // 87-99 reserved for future derived fields.
+  // A Claude Suggestion waits on it, pending or partly applied (M15): the
+  // row's ✦.
+  bool has_suggestion = 87;
+  // 88-99 reserved for future derived fields.
 
   // Aggregate members.
   // Every relation with this Item at either end, including those whose

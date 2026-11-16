@@ -110,6 +110,7 @@ impl FieldValue {
             F::PendingFields => V::ItemFieldSet(derived.pending_fields.clone()),
             F::HasConflict => V::Bool(derived.has_conflict),
             F::HasPushFailure => V::Bool(derived.has_push_failure),
+            F::HasSuggestion => V::Bool(derived.has_suggestion),
             F::DescriptionLossy => V::Bool(derived.description_lossy),
             F::DescriptionDirty => V::Bool(derived.description_dirty),
             F::Staleness => opt((!staleness.is_empty()).then_some(*staleness), V::Staleness),
@@ -293,6 +294,7 @@ mod tests {
         derived.pending_fields = vec![ItemField::Title, ItemField::Priority];
         derived.has_conflict = true;
         derived.has_push_failure = true;
+        derived.has_suggestion = true;
         derived.description_lossy = true;
         derived.description_dirty = true;
         derived.staleness = StalenessSignals {
@@ -382,6 +384,7 @@ mod tests {
             ),
             (F::HasConflict, V::Bool(true)),
             (F::HasPushFailure, V::Bool(true)),
+            (F::HasSuggestion, V::Bool(true)),
             (F::DescriptionLossy, V::Bool(true)),
             (F::DescriptionDirty, V::Bool(true)),
             (F::Staleness, V::Staleness(item.derived.staleness)),

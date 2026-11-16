@@ -368,7 +368,8 @@ pub(crate) fn field_word(field: ItemField) -> &'static str {
 pub(crate) fn load_suggestion(conn: &Connection, id: &str) -> Result<Option<Suggestion>> {
     let row = conn
         .prepare_cached(
-            "SELECT item_id, kind, rationale, error, state, created_at FROM suggestions WHERE id = ?1",
+            "SELECT item_id, kind, rationale, error, state, created_at, questions FROM suggestions
+             WHERE id = ?1",
         )?
         .query_row([id], |r| {
             Ok((
@@ -378,10 +379,11 @@ pub(crate) fn load_suggestion(conn: &Connection, id: &str) -> Result<Option<Sugg
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })
         .optional()?;
-    let Some((item, kind, rationale, error, state, created)) = row else {
+    let Some((item, kind, rationale, error, state, created, questions)) = row else {
         return Ok(None);
     };
     let mut stmt = conn.prepare_cached(
@@ -419,6 +421,10 @@ pub(crate) fn load_suggestion(conn: &Connection, id: &str) -> Result<Option<Sugg
         error,
         state: SuggestionState::from_sql(&state)?,
         patches,
+        questions: match questions {
+            Some(json) => serde_json::from_str(&json).map_err(codec::corrupt)?,
+            None => Vec::new(),
+        },
         created_at: codec::ts_from_sql(created)?,
     }))
 }

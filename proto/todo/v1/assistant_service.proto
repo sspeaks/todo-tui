@@ -4,10 +4,10 @@ package todo.v1;
 
 import "google/protobuf/timestamp.proto";
 
-// The assistant (design 6, ADR-0010): Claude, on request, through the
-// person's own Claude Code CLI. It only proposes: what it makes is a
-// Suggestion (kind REFINE, source CLAUDE) in the Suggestions pane, never a
-// change to an Item. Without [assistant] provider every call fails
+// The assistant (design 6, ADR-0010, ADR-0012): Claude, on request or after
+// a capture, through the person's own Claude Code CLI. It only proposes:
+// what it makes is a Suggestion (kind REFINE, source CLAUDE) in the
+// Suggestions pane, never a change to an Item. Without [assistant] provider every call fails
 // FAILED_PRECONDITION / ASSISTANT_OFF.
 service AssistantService {
   // Asks Claude to refine the Items named (design 6.2 `refine`), in one
@@ -19,6 +19,22 @@ service AssistantService {
   rpc GetJob(GetJobRequest) returns (GetJobResponse);
   // The latest jobs, newest first, with what each cost (design 6.3 step 7).
   rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+  // Answers the questions of a Claude Suggestion (M15) and asks Claude
+  // again with them, as a person's refine of its Item; returns at once with
+  // the job. Its Suggestion replaces the one answered, and asks nothing
+  // more. FAILED_PRECONDITION / NO_QUESTIONS when the Suggestion is not
+  // Claude's, no longer waits or asks nothing.
+  rpc Answer(AnswerRequest) returns (AnswerResponse);
+}
+
+message AnswerRequest {
+  string suggestion_id = 1;
+  // By position, one per question; "" skips one, and at least one is given.
+  repeated string answers = 2;
+}
+
+message AnswerResponse {
+  AssistantJob job = 1;
 }
 
 message RefineRequest {
@@ -63,6 +79,18 @@ message AssistantJob {
   google.protobuf.Timestamp created_at = 11;
   // The Suggestions it made, once done; none when nothing would change.
   repeated string suggestion_ids = 12;
+  // Who asked for it: a person, or a capture (M15 auto refine).
+  AssistantJobTrigger trigger = 13;
+  // Tries that failed and are tried again (auto refine only).
+  uint32 attempts = 14;
+  // When a queued job may next run: after a capture's wait or a failed try.
+  google.protobuf.Timestamp next_attempt_at = 15;
+}
+
+enum AssistantJobTrigger {
+  ASSISTANT_JOB_TRIGGER_UNSPECIFIED = 0;
+  ASSISTANT_JOB_TRIGGER_USER = 1;
+  ASSISTANT_JOB_TRIGGER_AUTO = 2;
 }
 
 enum AssistantJobState {

@@ -220,11 +220,48 @@ fn settle(conn: &Connection, id: &str, at: Timestamp) -> Result<()> {
     Ok(())
 }
 
-/// `item`'s `has_conflict` and `has_push_failure`, from what waits.
+/// `item`'s `has_conflict`, `has_push_failure` and `has_suggestion`, from
+/// what waits.
 fn set_flags(conn: &Connection, item: &mut Item) -> Result<()> {
     item.derived.has_conflict = crate::outbox::has_conflict(conn, item.id)?;
     item.derived.has_push_failure = has_pending(conn, item.id, "push_failed")?;
+    item.derived.has_suggestion = has_claude(conn, item.id)?;
     Ok(())
+}
+
+/// `has_suggestion` (M15): one of Claude's Suggestions waits on `item`.
+fn has_claude(conn: &Connection, item: ItemId) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM suggestions WHERE item_id = ?1 AND source = 'claude'
+                            AND state IN ('pending', 'partially_applied'))",
+        )?
+        .query_row([item.to_string()], |r| r.get(0))?)
+}
+
+/// The flags of what waits on `item`, as a revision of the Item when they
+/// change, so every client sees its markers come and go. Not a new
+/// `updated_at`: a marker is not an edit.
+pub(crate) fn mark(tx: &mut WriteTx<'_>, item_id: ItemId, today: Date) -> Result<()> {
+    let conn = tx.conn();
+    let Some(mut item) = codec::load_item(conn, &item_id.to_string(), Some(today))? else {
+        return Ok(());
+    };
+    let before = flags(&item);
+    set_flags(conn, &mut item)?;
+    if before != flags(&item) {
+        item.revision = tx.next_revision();
+        codec::update_item(tx.conn(), &item)?;
+        crate::attach(tx.conn(), std::slice::from_mut(&mut item))?;
+        let resource = Resource::Item(Arc::new(item.clone()));
+        tx.record_change(Topic::Item, &item.id.to_string(), false, Some(resource))?;
+    }
+    Ok(())
+}
+
+fn flags(item: &Item) -> (bool, bool, bool) {
+    let d = &item.derived;
+    (d.has_conflict, d.has_push_failure, d.has_suggestion)
 }
 
 pub(crate) fn apply_tx(tx: &mut WriteTx<'_>, input: ApplyInput) -> Result<ApplyOutput> {
@@ -659,17 +696,10 @@ pub(crate) fn reject_tx(
         discard_redo(conn, &id)?;
         // The Item's markers go with it: a revision of the Item, so every
         // client sees them go.
-        let mut item = codec::load_item(conn, &before.item_id.to_string(), Some(today))?
-            .ok_or(StoreError::NotFound(before.item_id))?;
-        let flags = (item.derived.has_conflict, item.derived.has_push_failure);
-        set_flags(conn, &mut item)?;
-        if flags != (item.derived.has_conflict, item.derived.has_push_failure) {
-            item.revision = tx.next_revision();
-            codec::update_item(tx.conn(), &item)?;
-            crate::attach(tx.conn(), std::slice::from_mut(&mut item))?;
-            let resource = Resource::Item(Arc::new(item.clone()));
-            tx.record_change(Topic::Item, &item.id.to_string(), false, Some(resource))?;
+        if codec::load_item(conn, &before.item_id.to_string(), None)?.is_none() {
+            return Err(StoreError::NotFound(before.item_id));
         }
+        mark(tx, before.item_id, today)?;
         crate::outbox::record_suggestion(tx, &id)?
     } else {
         // Nothing waits: recorded for the request id, with no revision.

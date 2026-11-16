@@ -305,7 +305,7 @@ async fn handshake_reports_version_and_api_minor() {
         .into_inner();
     assert_eq!(info.daemon_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(info.api_minor, todo_proto::API_MINOR);
-    assert_eq!(info.api_minor, 28);
+    assert_eq!(info.api_minor, 29);
     d.stop().await;
 }
 
@@ -3674,6 +3674,7 @@ async fn undo_reports_the_changes_it_leaves_alone() {
         spool_id: None,
         now,
         today,
+        auto_refine: None,
     };
     let (x, _) = store.capture(capture_one("x")).await.unwrap();
     let (y, _) = store.capture(capture_one("y")).await.unwrap();

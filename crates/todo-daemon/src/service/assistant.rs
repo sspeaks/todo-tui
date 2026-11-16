@@ -1,13 +1,14 @@
-//! AssistantService (design 6, ADR-0010): refines asked for, and their jobs.
+//! AssistantService (design 6, ADR-0010, ADR-0012): refines asked for, the
+//! answers to Claude's questions, and their jobs.
 
 use jiff::Timestamp;
 use todo_proto::convert::timestamp_to_proto;
 use todo_proto::v1::assistant_service_server::AssistantService;
 use todo_proto::v1::{
-    self, GetJobRequest, GetJobResponse, ListJobsRequest, ListJobsResponse, RefineRequest,
-    RefineResponse,
+    self, AnswerRequest, AnswerResponse, GetJobRequest, GetJobResponse, ListJobsRequest,
+    ListJobsResponse, RefineRequest, RefineResponse,
 };
-use todo_store::assistant::{Job, JobState};
+use todo_store::assistant::{AnswerRefused, Job, JobState, Trigger};
 use tonic::{Request, Response, Status};
 
 use super::Ctx;
@@ -15,6 +16,9 @@ use crate::error;
 
 /// Items one refine may name.
 const MAX_ITEMS: usize = 20;
+
+/// The longest answer to one of Claude's questions, in bytes.
+const MAX_ANSWER: usize = 2000;
 
 pub(crate) struct Assistants(pub(crate) Ctx);
 
@@ -61,7 +65,29 @@ impl Assistants {
             duration_ms: job.duration_ms,
             created_at: Some(timestamp_to_proto(job.created_at)),
             suggestion_ids,
+            trigger: match job.trigger {
+                Trigger::User => v1::AssistantJobTrigger::User,
+                Trigger::Auto => v1::AssistantJobTrigger::Auto,
+            } as i32,
+            attempts: job.attempts,
+            next_attempt_at: job
+                .not_before
+                .filter(|_| job.state == JobState::Queued)
+                .map(timestamp_to_proto),
         })
+    }
+
+    /// The job `id`, just queued, as the answer to a call.
+    async fn queued(&self, id: String) -> Result<v1::AssistantJob, Status> {
+        self.0.assistant.wake();
+        let job = self
+            .0
+            .store
+            .job(id)
+            .await
+            .map_err(error::store)?
+            .expect("just queued");
+        self.job_proto(job).await
     }
 }
 
@@ -97,16 +123,51 @@ impl AssistantService for Assistants {
             .queue_refine(ids, model, Timestamp::now())
             .await
             .map_err(error::store)?;
-        self.0.assistant.push(id.clone());
-        let job = self
+        Ok(Response::new(RefineResponse {
+            job: Some(self.queued(id).await?),
+        }))
+    }
+
+    async fn answer(
+        &self,
+        request: Request<AnswerRequest>,
+    ) -> Result<Response<AnswerResponse>, Status> {
+        let model = self.model()?;
+        let req = request.into_inner();
+        if req.suggestion_id.parse::<ulid::Ulid>().is_err() {
+            return Err(error::bad_request("suggestion_id", "must be a ULID"));
+        }
+        if req.answers.iter().any(|a| a.len() > MAX_ANSWER) {
+            return Err(error::bad_request(
+                "answers",
+                "each must be at most 2000 bytes",
+            ));
+        }
+        let queued = self
             .0
             .store
-            .job(id)
+            .queue_answer(req.suggestion_id, req.answers, model, Timestamp::now())
             .await
-            .map_err(error::store)?
-            .expect("just queued");
-        Ok(Response::new(RefineResponse {
-            job: Some(self.job_proto(job).await?),
+            .map_err(error::store)?;
+        let id = match queued {
+            Ok(id) => id,
+            Err(AnswerRefused::NoQuestions) => {
+                return Err(error::error_info(
+                    tonic::Code::FailedPrecondition,
+                    "NO_QUESTIONS",
+                    "that Suggestion asks nothing, or no longer waits",
+                    [],
+                ));
+            }
+            Err(AnswerRefused::NoAnswers) => {
+                return Err(error::bad_request(
+                    "answers",
+                    "must answer at least one question, and no more than were asked",
+                ));
+            }
+        };
+        Ok(Response::new(AnswerResponse {
+            job: Some(self.queued(id).await?),
         }))
     }
 

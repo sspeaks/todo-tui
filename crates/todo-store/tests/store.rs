@@ -63,6 +63,7 @@ fn input(title: &str, at: i64) -> CaptureInput {
         spool_id: None,
         now: ts(at),
         today: today(),
+        auto_refine: None,
     }
 }
 

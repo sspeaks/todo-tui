@@ -42,6 +42,9 @@ message AssistantConfig {
   string provider = 1;
   // The model asked for; "" is the provider's own default.
   string model = 2;
+  // auto_refine = "auto" (ADR-0012): each capture a person makes is
+  // refined by itself, after auto_refine_after_seconds.
+  bool auto_refine = 3;
 }
 
 // One [[instances]] entry (ADR-0006).

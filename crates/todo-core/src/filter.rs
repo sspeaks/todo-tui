@@ -435,6 +435,7 @@ pub fn target(field: ItemField) -> Target {
         F::IsMine
         | F::HasConflict
         | F::HasPushFailure
+        | F::HasSuggestion
         | F::DescriptionLossy
         | F::DescriptionDirty
         | F::IsOverdue => (C::Bool, false, true),
@@ -514,6 +515,7 @@ fn value_kind(field: ItemField) -> Option<&'static str> {
         F::IsMine
         | F::HasConflict
         | F::HasPushFailure
+        | F::HasSuggestion
         | F::DescriptionLossy
         | F::DescriptionDirty
         | F::IsOverdue

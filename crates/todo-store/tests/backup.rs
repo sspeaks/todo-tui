@@ -13,6 +13,7 @@ fn capture(title: &str) -> CaptureInput {
         spool_id: None,
         now: jiff::Timestamp::now(),
         today: jiff::civil::date(2026, 11, 3),
+        auto_refine: None,
     }
 }
 

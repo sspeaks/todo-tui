@@ -938,6 +938,7 @@ fn set_field(item: &mut Item, field: ItemField, value: &FieldValue) -> Result<()
         | F::PendingFields
         | F::HasConflict
         | F::HasPushFailure
+        | F::HasSuggestion
         | F::DescriptionLossy
         | F::DescriptionDirty
         | F::Staleness
@@ -1129,6 +1130,7 @@ mod tests {
         F::PendingFields,
         F::HasConflict,
         F::HasPushFailure,
+        F::HasSuggestion,
         F::DescriptionLossy,
         F::DescriptionDirty,
         F::Staleness,

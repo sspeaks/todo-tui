@@ -237,6 +237,7 @@ mod tests {
                     spool_id: None,
                     now: jiff::Timestamp::now(),
                     today: jiff::Zoned::now().date(),
+                    auto_refine: None,
                 })
                 .await
                 .unwrap();
@@ -254,7 +255,7 @@ mod tests {
             sync_status: crate::sync::status_channel().1,
             sync_now: crate::sync::SyncNow::default(),
             heartbeat,
-            assistant: crate::assistant::Queue::new().0,
+            assistant: crate::assistant::Queue::default(),
             links: crate::sync::Links::default(),
         }
     }

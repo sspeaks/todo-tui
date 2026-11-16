@@ -111,6 +111,8 @@ message SuggestionRecord {
   google.protobuf.Timestamp created_at = 8;
   google.protobuf.Timestamp updated_at = 9;
   repeated SuggestionPatchRecord patches = 10;
+  // refine (M15): Claude's questions, a JSON list as stored.
+  optional string questions_json = 11;
 }
 
 message SuggestionPatchRecord {

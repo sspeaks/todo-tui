@@ -255,6 +255,7 @@ fn record_of(row: &ExportRow) -> ex::Record {
                     state: p.state.clone(),
                 })
                 .collect(),
+            questions_json: s.questions_json.clone(),
         }),
         ExportRow::Op(op) => R::Op(ex::Op {
             id: op.id.clone(),
@@ -379,6 +380,7 @@ fn row_of(record: &ex::Record) -> Result<ExportRow, ConvertError> {
                         state: p.state.clone(),
                     })
                     .collect(),
+                questions_json: s.questions_json.clone(),
             })),
             R::Op(op) => ExportRow::Op(Box::new(OpRecord {
                 id: op.id.clone(),

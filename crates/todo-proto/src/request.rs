@@ -147,6 +147,7 @@ fn update_value(item: &v1::Item, field: core::ItemField, today: Date) -> Result<
         | F::PendingFields
         | F::HasConflict
         | F::HasPushFailure
+        | F::HasSuggestion
         | F::DescriptionLossy
         | F::DescriptionDirty
         | F::Staleness

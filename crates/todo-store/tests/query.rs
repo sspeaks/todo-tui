@@ -64,6 +64,7 @@ async fn capture_at(db: &Db, title: &str, now: Timestamp) -> Item {
         spool_id: None,
         now,
         today: SUN,
+        auto_refine: None,
     };
     db.store.capture(input).await.unwrap().0
 }

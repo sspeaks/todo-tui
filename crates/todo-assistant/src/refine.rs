@@ -9,12 +9,15 @@ use todo_core::{FieldValue, Item, ItemField, PersonRef, Priority, Waiting};
 
 use crate::provider::Task;
 
-/// The prompt's version, recorded nowhere yet but bumped with any change to
-/// [`SYSTEM`] (design 6.4).
-pub const PROMPT_VERSION: &str = "refine.v1";
+/// The prompt's version, bumped with any change to [`SYSTEM`] (design 6.4);
+/// part of what skip-if-unchanged compares.
+pub const PROMPT_VERSION: &str = "refine.v2";
 
 /// What Claude is told it is doing (design 6.4: the stable part first).
-pub const SYSTEM: &str = include_str!("../prompts/refine.v1.md");
+pub const SYSTEM: &str = include_str!("../prompts/refine.v2.md");
+
+/// Questions one refine may ask (M15).
+pub const MAX_QUESTIONS: usize = 3;
 
 /// The answer's shape: every field optional, `null` or absent for no
 /// change.
@@ -31,7 +34,12 @@ pub fn schema() -> Value {
             "due_date": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
             "labels": {"type": ["array", "null"], "items": {"type": "string"}},
             "waiting_on": {"type": ["string", "null"], "description": "Who the item waits on, as a name"},
-            "waiting_reason": {"type": ["string", "null"]}
+            "waiting_reason": {"type": ["string", "null"]},
+            "questions": {
+                "type": ["array", "null"],
+                "items": {"type": "string"},
+                "description": "Only when the text is too unclear to propose from: at most 3 short questions"
+            }
         }
     })
 }
@@ -46,6 +54,9 @@ pub struct Context {
     /// `(key or short id, title)` of Items like this one (design 6.3).
     pub candidates: Vec<(String, String)>,
     pub include_private_notes: bool,
+    /// A follow-up (M15): Claude's earlier questions and the person's
+    /// answers. Claude asks nothing more then.
+    pub answers: Vec<(String, String)>,
 }
 
 /// The task for `item`: the system prompt and the context as one prompt
@@ -73,6 +84,15 @@ pub fn task(item: &Item, ctx: &Context) -> Task {
         for (id, title) in &ctx.candidates {
             p.push_str(&format!("- {id}: {title}\n"));
         }
+    }
+    if !ctx.answers.is_empty() {
+        p.push_str(
+            "\nYou asked about this item before. Your questions and the person's answers:\n",
+        );
+        for (q, a) in &ctx.answers {
+            p.push_str(&format!("- Q: {q}\n  A: {a}\n"));
+        }
+        p.push_str("Use the answers; ask nothing more.\n");
     }
     p.push_str("\nThe item to refine, as JSON:\n");
     p.push_str(
@@ -138,14 +158,57 @@ fn priority_of(s: &str) -> Option<Priority> {
     })
 }
 
-/// The patches Claude's `answer` makes for `item`, as `(field, the value
-/// Claude saw, the value proposed)`: only what is valid, only what would
-/// change, and only what the prompt allows, whatever the item's text told
-/// Claude: a description only where there is none, labels only those in use
-/// (the item's own kept), a due date within a year of today. `editable` says
-/// which fields the person may change on this Item (a linked Item's
-/// tracker-only fields are not), so none is proposed that applying would
-/// refuse.
+/// What a refine proposes for an Item: why, the patches, and what Claude
+/// asks.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Proposal {
+    pub rationale: String,
+    pub patches: Vec<(ItemField, FieldValue, FieldValue)>,
+    pub questions: Vec<String>,
+}
+
+/// What Claude's `answer` proposes for `item`. The patches are `(field, the
+/// value Claude saw, the value proposed)`: only what is valid, only what
+/// would change, and only what the prompt allows, whatever the item's text
+/// told Claude: a description only where there is none, labels only those
+/// in use (the item's own kept), a due date within a year of today.
+/// `editable` says which fields the person may change on this Item (a
+/// linked Item's tracker-only fields are not), so none is proposed that
+/// applying would refuse. The questions are one line each, at most
+/// [`MAX_QUESTIONS`], and none for a follow-up (`answered`): one round.
+pub fn proposal(
+    item: &Item,
+    answer: &Value,
+    today: Date,
+    labels_in_use: &[String],
+    answered: bool,
+    editable: impl Fn(ItemField) -> bool,
+) -> Proposal {
+    let (rationale, patches) = patches(item, answer, today, labels_in_use, editable);
+    let mut questions: Vec<String> = Vec::new();
+    if !answered && let Some(list) = answer["questions"].as_array() {
+        for q in list.iter().filter_map(Value::as_str).map(str::trim) {
+            if !q.is_empty() && one_line(q) && !questions.iter().any(|x| x == q) {
+                questions.push(q.to_owned());
+            }
+        }
+        questions.truncate(MAX_QUESTIONS);
+    }
+    Proposal {
+        rationale,
+        patches,
+        questions,
+    }
+}
+
+/// One line of text, as the core takes a title: no line break or control.
+fn one_line(s: &str) -> bool {
+    s.chars().count() <= 200
+        && !s.chars().any(char::is_control)
+        && !s.contains(['\u{85}', '\u{2028}', '\u{2029}'])
+}
+
+/// The patches of [`proposal`], with the rationale.
 pub fn patches(
     item: &Item,
     answer: &Value,
@@ -168,12 +231,6 @@ pub fn patches(
         }
     };
     let text = |k: &str| answer[k].as_str().map(str::trim).filter(|s| !s.is_empty());
-    // One line of text, as the core takes a title: no line break or control.
-    let one_line = |s: &str| {
-        s.chars().count() <= 200
-            && !s.chars().any(char::is_control)
-            && !s.contains(['\u{85}', '\u{2028}', '\u{2029}'])
-    };
     if let Some(t) = text("title")
         && one_line(t)
     {
@@ -393,6 +450,7 @@ mod tests {
             style_notes: "short titles".into(),
             candidates: vec![("PLAT-412".into(), "Auth test timeouts".into())],
             include_private_notes: false,
+            answers: Vec::new(),
         };
         let t = task(&it, &ctx);
         for want in [
@@ -413,5 +471,45 @@ mod tests {
         );
         assert!(t.prompt.contains("secret"));
         assert!(t.system.contains("refine"));
+        assert!(!t.prompt.contains("You asked about this item before"));
+        let t = task(
+            &it,
+            &Context {
+                answers: vec![("Which thing?".into(), "the login test".into())],
+                ..Context::default()
+            },
+        );
+        assert!(
+            t.prompt
+                .contains("- Q: Which thing?\n  A: the login test\n")
+        );
+        assert!(t.prompt.contains("ask nothing more"));
+        assert!(t.schema["properties"]["questions"].is_object());
+    }
+
+    #[test]
+    fn questions_are_kept_short_few_and_only_in_the_first_round() {
+        let it = item("sort out the thing w/ dana");
+        let answer = json!({
+            "rationale": "Too vague to say.",
+            "questions": ["Which thing?", "  ", "Which thing?", "Who is\nDana?", "When?", "Why?", "How?"]
+        });
+        let p = proposal(&it, &answer, TODAY, &[], false, |_| true);
+        assert_eq!(p.questions, ["Which thing?", "When?", "Why?"]);
+        assert!(p.patches.is_empty());
+        assert_eq!(p.rationale, "Too vague to say.");
+        // A follow-up asks nothing more.
+        let p = proposal(&it, &answer, TODAY, &[], true, |_| true);
+        assert!(p.questions.is_empty());
+        // No questions, or not a list: none.
+        let p = proposal(
+            &it,
+            &json!({"rationale": "", "questions": "x"}),
+            TODAY,
+            &[],
+            false,
+            |_| true,
+        );
+        assert!(p.questions.is_empty());
     }
 }

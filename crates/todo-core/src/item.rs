@@ -223,6 +223,8 @@ pub struct DerivedFields {
     pub deleted_at: Option<Timestamp>,
     pub merged_into: Option<ItemId>,
     pub is_overdue: bool,
+    /// A Claude Suggestion waits on it (M15): the row's `✦`.
+    pub has_suggestion: bool,
     /// Direct subtasks that are not deleted or cancelled.
     pub subtasks_total: u32,
     /// Of those, the done ones.

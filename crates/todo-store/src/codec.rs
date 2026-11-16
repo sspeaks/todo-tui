@@ -274,7 +274,7 @@ pub(crate) const ITEM_COLUMNS: &str = "\
     waiting_follow_up_on, defer_until, private_notes, focus_week, local_priority_override, \
     archived_at, archived_reason, recurrence_series_id, recurrence_occurrence_date, \
     recurrence_rule, energy, \
-    remote_extras, is_mine, pending_fields, has_conflict, has_push_failure, \
+    remote_extras, is_mine, pending_fields, has_conflict, has_push_failure, has_suggestion, \
     description_lossy, description_dirty, last_user_touch_at, last_remote_change_at, \
     status_entered_at, staleness_waiting_since, scopes, deleted_at, merged_into";
 
@@ -409,6 +409,7 @@ pub(crate) fn item_from_row(row: &Row<'_>, today: Option<Date>) -> Result<Item> 
         .collect::<Result<Vec<_>>>()?;
     let has_conflict: bool = col!();
     let has_push_failure: bool = col!();
+    let has_suggestion: bool = col!();
     let description_lossy: bool = col!();
     let description_dirty: bool = col!();
     let staleness = StalenessSignals {
@@ -468,6 +469,7 @@ pub(crate) fn item_from_row(row: &Row<'_>, today: Option<Date>) -> Result<Item> 
             pending_fields,
             has_conflict,
             has_push_failure,
+            has_suggestion,
             description_lossy,
             description_dirty,
             staleness,
@@ -575,6 +577,7 @@ fn with_item_params<T>(
         ":pending_fields": serde_json::Value::from(pending).to_string(),
         ":has_conflict": d.has_conflict,
         ":has_push_failure": d.has_push_failure,
+        ":has_suggestion": d.has_suggestion,
         ":description_lossy": d.description_lossy,
         ":description_dirty": d.description_dirty,
         ":last_user_touch_at": opt_ts_to_sql(d.staleness.last_user_touch_at)?,

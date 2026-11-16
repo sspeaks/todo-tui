@@ -24,6 +24,7 @@ use todo_core::{CreatedVia, MAX_CAPTURE_BYTES, parse_capture};
 use todo_store::{CaptureInput, Store, StoreError};
 use ulid::Ulid;
 
+use crate::config::ConfigHandle;
 use crate::paths::Paths;
 use crate::service::item::{canonical_ulid, storable};
 use crate::shutdown::ShutdownSignal;
@@ -188,7 +189,19 @@ pub(crate) struct Imported {
 /// or whose capture the store refuses, is appended verbatim to
 /// `spool.rejected.jsonl` and logged. Any other store error stops the
 /// import and leaves both files as they are.
+#[cfg(test)]
 pub(crate) async fn import(paths: &Paths, store: &Store) -> anyhow::Result<Imported> {
+    import_with(paths, store, None).await
+}
+
+/// [`import`], each capture queueing the refine `auto` says (ADR-0012), as
+/// of when it is imported: the spool's captures were made while no daemon
+/// ran.
+pub(crate) async fn import_with(
+    paths: &Paths,
+    store: &Store,
+    auto: Option<&ConfigHandle>,
+) -> anyhow::Result<Imported> {
     let spool = paths.spool();
     let read = tokio::task::spawn_blocking(move || lock_and_read(&spool)).await?;
     let Some((file, content)) =
@@ -206,18 +219,23 @@ pub(crate) async fn import(paths: &Paths, store: &Store) -> anyhow::Result<Impor
         }
         let reason = match entry_input(line, today) {
             Err(reason) => reason,
-            Ok(input) => match store.capture(input).await {
-                Ok(_) => {
-                    done.captured += 1;
-                    continue;
+            Ok(mut input) => {
+                input.auto_refine = auto.and_then(|config| {
+                    crate::assistant::auto_refine(config, input.created_via, Timestamp::now())
+                });
+                match store.capture(input).await {
+                    Ok(_) => {
+                        done.captured += 1;
+                        continue;
+                    }
+                    Err(e @ (StoreError::Mutation { .. } | StoreError::RequestIdReused)) => {
+                        e.to_string()
+                    }
+                    Err(e) => {
+                        return Err(e).context("importing the spool; it is kept for the next try");
+                    }
                 }
-                Err(e @ (StoreError::Mutation { .. } | StoreError::RequestIdReused)) => {
-                    e.to_string()
-                }
-                Err(e) => {
-                    return Err(e).context("importing the spool; it is kept for the next try");
-                }
-            },
+            }
         };
         tracing::warn!(line = i + 1, %reason, "rejecting a spool line");
         rejected.extend_from_slice(line);
@@ -296,6 +314,7 @@ fn entry_input(line: &[u8], today: Date) -> Result<CaptureInput, String> {
         spool_id: Some(spool_id),
         now: at,
         today,
+        auto_refine: None,
     })
 }
 
@@ -306,19 +325,28 @@ fn captured_at(s: &str) -> Option<(Timestamp, Date)> {
     storable(at).then(|| (at, at.to_zoned(TimeZone::fixed(offset)).date()))
 }
 
-/// [`import`], logging what it did. A failed import is logged; the spool is
-/// kept for the next one.
-pub(crate) async fn import_logged(paths: &Paths, store: &Store) {
-    match import(paths, store).await {
+/// [`import_with`], logging what it did, and waking the assistant for the
+/// refines it queued. A failed import is logged; the spool is kept for the
+/// next one.
+pub(crate) async fn import_logged(
+    paths: &Paths,
+    store: &Store,
+    config: &ConfigHandle,
+    assistant: &crate::assistant::Queue,
+) {
+    match import_with(paths, store, Some(config)).await {
         Ok(Imported {
             captured: 0,
             rejected: 0,
         }) => {}
-        Ok(done) => tracing::info!(
-            captured = done.captured,
-            rejected = done.rejected,
-            "imported the spool"
-        ),
+        Ok(done) => {
+            assistant.wake();
+            tracing::info!(
+                captured = done.captured,
+                rejected = done.rejected,
+                "imported the spool"
+            );
+        }
         Err(e) => tracing::error!(error = %format_args!("{e:#}"), "spool import failed"),
     }
 }
@@ -326,7 +354,14 @@ pub(crate) async fn import_logged(paths: &Paths, store: &Store) {
 /// Imports the spool every `interval` while it is non-empty, until `stop`.
 /// The import at start is the daemon's own, before it serves (see
 /// [`crate::server::Daemon::serve`]).
-pub(crate) async fn run(paths: Paths, store: Store, mut stop: ShutdownSignal, interval: Duration) {
+pub(crate) async fn run(
+    paths: Paths,
+    store: Store,
+    config: ConfigHandle,
+    assistant: crate::assistant::Queue,
+    mut stop: ShutdownSignal,
+    interval: Duration,
+) {
     let spool = paths.spool();
     loop {
         tokio::select! {
@@ -335,7 +370,7 @@ pub(crate) async fn run(paths: Paths, store: Store, mut stop: ShutdownSignal, in
         }
         // Only the metadata, so an idle daemon never takes the lock.
         if tokio::fs::metadata(&spool).await.is_ok_and(|m| m.len() > 0) {
-            import_logged(&paths, &store).await;
+            import_logged(&paths, &store, &config, &assistant).await;
         }
     }
 }
@@ -646,9 +681,14 @@ mod tests {
         let (_home, paths, store) = setup();
         append(&paths, &SpoolEntry::now(new_ulid(), "already spooled")).unwrap();
         let shutdown = ShutdownHandle::new();
+        let config = crate::config::ConfigHandle::new(crate::config::Config::defaults(
+            "/c/config.toml".into(),
+        ));
         let task = tokio::spawn(run(
             paths.clone(),
             store.clone(),
+            config,
+            crate::assistant::Queue::default(),
             shutdown.signal(),
             Duration::from_millis(20),
         ));

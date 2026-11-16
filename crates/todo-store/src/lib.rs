@@ -263,6 +263,9 @@ pub struct CaptureInput {
     pub now: Timestamp,
     /// "Today" in the user's zone, for `is_overdue` on the returned Item.
     pub today: Date,
+    /// Queue a refine of the new Item (ADR-0012), in the capture's own
+    /// transaction; a replay queues none.
+    pub auto_refine: Option<assistant::AutoRefine>,
 }
 
 /// What an op does, recorded as `ops.kind` (proto `OpKind`).
@@ -1133,6 +1136,15 @@ impl Store {
         self.read(move |conn| suggestion::list_tx(conn, item)).await
     }
 
+    /// The Suggestion `id`, in whatever state.
+    pub async fn suggestion(
+        &self,
+        id: String,
+    ) -> Result<Option<todo_core::suggestion::Suggestion>> {
+        self.read(move |conn| outbox::load_suggestion(conn, &id))
+            .await
+    }
+
     /// Everyone known (design 3.5), by display name, and the revision read at.
     pub async fn list_people(&self) -> Result<(Vec<todo_core::Person>, Revision)> {
         self.read(|conn| {
@@ -1172,8 +1184,9 @@ impl Store {
         self.write(move |tx| sync::link_tx(tx, input)).await
     }
 
-    /// Queues a refine of `items` (design 6.3); its job's id. A request for
-    /// Items a waiting job already holds joins that job.
+    /// Queues a person's refine of `items` (design 6.3); its job's id. A
+    /// request for one Item a waiting job already holds joins that job, and
+    /// a capture's waiting refine of it becomes the person's, at once.
     pub async fn queue_refine(
         &self,
         items: Vec<ItemId>,
@@ -1182,13 +1195,64 @@ impl Store {
     ) -> Result<String> {
         self.write(move |tx| {
             if let [one] = items.as_slice()
-                && let Some(id) = assistant::waiting_tx(tx.conn(), *one)?
+                && let Some(id) = assistant::join_tx(tx.conn(), *one, now)?
             {
                 return Ok(id);
             }
-            assistant::queue_tx(tx.conn(), &items, &model, now)
+            let job = assistant::NewJob {
+                items: &items,
+                model: &model,
+                trigger: assistant::Trigger::User,
+                not_before: None,
+                answers: None,
+            };
+            assistant::queue_tx(tx.conn(), job, now)
         })
         .await
+    }
+
+    /// Queues the follow-up answering the Claude Suggestion `suggestion`
+    /// (M15); its job's id, or why it is refused.
+    pub async fn queue_answer(
+        &self,
+        suggestion: String,
+        answers: Vec<String>,
+        model: String,
+        now: Timestamp,
+    ) -> Result<std::result::Result<String, assistant::AnswerRefused>> {
+        self.write(move |tx| assistant::answer_tx(tx.conn(), &suggestion, &answers, &model, now))
+            .await
+    }
+
+    /// The next job the runner may run at `now`, or when one may.
+    pub async fn next_job(&self, now: Timestamp) -> Result<assistant::Next> {
+        self.read(move |conn| assistant::next_tx(conn, now)).await
+    }
+
+    /// The job `id` failed a try; it runs again from `at`.
+    pub async fn retry_job(
+        &self,
+        id: String,
+        error: String,
+        usage: assistant::JobEnd,
+        at: Timestamp,
+        now: Timestamp,
+    ) -> Result<()> {
+        self.write(move |tx| assistant::retry_tx(tx.conn(), &id, &error, &usage, at, now))
+            .await
+    }
+
+    /// Whether Claude was asked exactly `hash` for `item` by a job that
+    /// finished (skip-if-unchanged, design 6.3).
+    pub async fn asked(&self, item: ItemId, hash: String) -> Result<bool> {
+        self.read(move |conn| assistant::asked_tx(conn, item, &hash))
+            .await
+    }
+
+    /// Fails the capture refines that wait, as `why` says; how many.
+    pub async fn drop_auto_jobs(&self, why: String, now: Timestamp) -> Result<usize> {
+        self.write(move |tx| assistant::drop_auto_tx(tx.conn(), &why, now))
+            .await
     }
 
     /// What a refine of `item` shows Claude besides the Item: the labels in
@@ -1208,15 +1272,17 @@ impl Store {
             .await
     }
 
-    /// The job `id` ended; its refines become Suggestions. Their ids.
+    /// The job `id` ended; its refines become Suggestions, each replacing
+    /// what an older one left waiting on its Item. Their ids.
     pub async fn finish_job(
         &self,
         id: String,
         end: assistant::JobEnd,
         refined: Vec<assistant::Refined>,
         now: Timestamp,
+        today: Date,
     ) -> Result<Vec<String>> {
-        self.write(move |tx| assistant::finish_tx(tx, &id, end, refined, now))
+        self.write(move |tx| assistant::finish_tx(tx, &id, end, refined, now, today))
             .await
     }
 
@@ -1704,6 +1770,16 @@ fn capture_tx(tx: &mut WriteTx<'_>, input: CaptureInput) -> Result<(Item, Mutati
         Some(Resource::Item(Arc::new(item.clone()))),
     )?;
     debug_assert_eq!(recorded, revision);
+    if let Some(auto) = &input.auto_refine {
+        let job = assistant::NewJob {
+            items: &[item.id],
+            model: &auto.model,
+            trigger: assistant::Trigger::Auto,
+            not_before: Some(auto.after),
+            answers: None,
+        };
+        assistant::queue_tx(tx.conn(), job, now)?;
+    }
     Ok((
         item,
         MutationResult {

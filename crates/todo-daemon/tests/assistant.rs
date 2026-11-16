@@ -1,6 +1,8 @@
-//! The assistant end to end (design 6, ADR-0010): `Refine` queues a job, the
-//! runner asks a stand-in for Claude (never the real one), and the answer
-//! lands as a `refine` Suggestion, applied or rejected like any other.
+//! The assistant end to end (design 6, ADR-0010, ADR-0012): `Refine`, or a
+//! capture with auto refine on, queues a job, the runner asks a stand-in for
+//! Claude (never the real one), and the answer lands as a `refine`
+//! Suggestion, applied or rejected like any other; its questions are
+//! answered with `Answer`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,9 +18,10 @@ use todo_proto::v1::assistant_service_client::AssistantServiceClient;
 use todo_proto::v1::item_service_client::ItemServiceClient;
 use todo_proto::v1::suggestion_service_client::SuggestionServiceClient;
 use todo_proto::v1::{
-    ApplySuggestionPatchesRequest, AssistantJobState, CaptureItemRequest, CreatedVia,
-    GetItemRequest, GetJobRequest, Item, ListJobsRequest, ListSuggestionsRequest, Priority,
-    RefineRequest, SuggestionKind, SuggestionSource, UpdateItemRequest,
+    AnswerRequest, ApplySuggestionPatchesRequest, AssistantJobState, AssistantJobTrigger,
+    CaptureItemRequest, CreatedVia, GetItemRequest, GetJobRequest, Item, ListJobsRequest,
+    ListSuggestionsRequest, Priority, RefineRequest, SuggestionKind, SuggestionSource,
+    UpdateItemRequest,
 };
 use tokio::task::JoinHandle;
 use tonic::Code;
@@ -52,8 +55,19 @@ impl Running {
 /// A daemon with `config` and a stand-in answering every task with
 /// `answer` (or its error).
 async fn start(config: &str, answer: Result<serde_json::Value, ProviderError>) -> Running {
-    let home = TempDir::new().unwrap();
-    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    start_scripted(config, vec![answer]).await
+}
+
+/// A daemon whose stand-in answers its tasks in turn from `answers`, the
+/// last again once they run out.
+async fn start_scripted(
+    config: &str,
+    answers: Vec<Result<serde_json::Value, ProviderError>>,
+) -> Running {
+    start_at(TempDir::new().unwrap(), config, answers).await
+}
+
+fn paths_of(home: &TempDir) -> Paths {
     let env = Env {
         os: if cfg!(target_os = "macos") {
             Os::MacOs
@@ -69,12 +83,25 @@ async fn start(config: &str, answer: Result<serde_json::Value, ProviderError>) -
         tmpdir: None,
         uid: rustix::process::getuid().as_raw(),
     };
-    let paths = Paths::resolve(&env).unwrap();
+    Paths::resolve(&env).unwrap()
+}
+
+async fn start_at(
+    home: TempDir,
+    config: &str,
+    answers: Vec<Result<serde_json::Value, ProviderError>>,
+) -> Running {
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    let paths = paths_of(&home);
     let asked = Arc::new(Mutex::new(Vec::new()));
     let seen = asked.clone();
     let run: Run = Arc::new(move |_a, task: Task| {
-        seen.lock().unwrap().push(task.prompt);
-        let answer = answer.clone();
+        let n = {
+            let mut seen = seen.lock().unwrap();
+            seen.push(task.prompt);
+            seen.len() - 1
+        };
+        let answer = answers[n.min(answers.len() - 1)].clone();
         Box::pin(async move {
             answer.map(|json| Answer {
                 json,
@@ -90,6 +117,7 @@ async fn start(config: &str, answer: Result<serde_json::Value, ProviderError>) -
     });
     let options = DaemonOptions {
         assistant: run,
+        refine_retry: [Duration::from_millis(50); 3],
         ..DaemonOptions::default()
     };
     let Started::Running(daemon) = Daemon::start_with(paths.clone(), options).await.unwrap() else {
@@ -108,12 +136,19 @@ async fn start(config: &str, answer: Result<serde_json::Value, ProviderError>) -
 
 const ON: &str = "[assistant]\nprovider = \"claude_code\"\nstyle_notes = \"titles imperative\"\n";
 
+/// Auto refine on, a second after each capture.
+const AUTO: &str = "[assistant]\nprovider = \"claude_code\"\nauto_refine = \"auto\"\nauto_refine_after_seconds = 1\n";
+
 async fn capture(items: &mut ItemServiceClient<Channel>, text: &str) -> Item {
+    capture_via(items, text, CreatedVia::Cli).await
+}
+
+async fn capture_via(items: &mut ItemServiceClient<Channel>, text: &str, via: CreatedVia) -> Item {
     items
         .capture_item(CaptureItemRequest {
             request_id: new_ulid().to_string(),
             text: text.to_owned(),
-            created_via: CreatedVia::Cli.into(),
+            created_via: via.into(),
             ..Default::default()
         })
         .await
@@ -394,6 +429,391 @@ async fn a_second_refine_joins_the_first_and_a_restarted_daemon_fails_what_was_l
     assert!(
         jobs.iter()
             .all(|j| j.state == AssistantJobState::Done as i32)
+    );
+    d.stop().await;
+}
+
+async fn jobs(ai: &mut AssistantServiceClient<Channel>) -> Vec<todo_proto::v1::AssistantJob> {
+    ai.list_jobs(ListJobsRequest::default())
+        .await
+        .unwrap()
+        .into_inner()
+        .jobs
+}
+
+async fn suggestions(d: &Running) -> Vec<todo_proto::v1::Suggestion> {
+    SuggestionServiceClient::new(d.channel().await)
+        .list_suggestions(ListSuggestionsRequest::default())
+        .await
+        .unwrap()
+        .into_inner()
+        .suggestions
+}
+
+async fn get(items: &mut ItemServiceClient<Channel>, id: &str) -> Item {
+    items
+        .get_item(GetItemRequest { id: id.to_owned() })
+        .await
+        .unwrap()
+        .into_inner()
+        .item
+        .unwrap()
+}
+
+/// Waits until `f` holds of the jobs, and returns them.
+async fn until(
+    ai: &mut AssistantServiceClient<Channel>,
+    what: &str,
+    f: impl Fn(&[todo_proto::v1::AssistantJob]) -> bool,
+) -> Vec<todo_proto::v1::AssistantJob> {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let all = jobs(ai).await;
+        if f(&all) {
+            return all;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{what}: {all:#?}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn ended(j: &todo_proto::v1::AssistantJob) -> bool {
+    j.state == AssistantJobState::Done as i32 || j.state == AssistantJobState::Failed as i32
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_capture_is_refined_by_itself_and_an_mcp_capture_is_not() {
+    let d = start(
+        AUTO,
+        Ok(json!({"rationale": "Clearer.", "title": "Ping Dana"})),
+    )
+    .await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    let typed = capture_via(&mut items, "ping dana", CreatedVia::Tui).await;
+    capture_via(&mut items, "written by claude code", CreatedVia::Mcp).await;
+    let queued = jobs(&mut ai).await;
+    assert_eq!(queued.len(), 1, "only the person's capture: {queued:#?}");
+    let job = &queued[0];
+    assert_eq!(job.trigger, AssistantJobTrigger::Auto as i32);
+    assert_eq!(job.item_ids, vec![typed.id.clone()]);
+    assert!(job.next_attempt_at.is_some());
+    // An edit during the wait is what Claude sees.
+    items
+        .update_item(UpdateItemRequest {
+            request_id: new_ulid().to_string(),
+            item: Some(Item {
+                id: typed.id.clone(),
+                title: "ping dana re the login test".into(),
+                ..Item::default()
+            }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: vec!["title".into()],
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    until(&mut ai, "the auto refine ends", |j| j.iter().all(ended)).await;
+    assert!(d.asked.lock().unwrap()[0].contains("ping dana re the login test"));
+    let got = get(&mut items, &typed.id).await;
+    assert!(got.has_suggestion);
+    let all = suggestions(&d).await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].item_id, typed.id);
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refine_asked_during_the_wait_runs_at_once_and_the_auto_one_asks_nothing_twice() {
+    // A long wait: only the person's request can run it in time.
+    let config = "[assistant]\nprovider = \"claude_code\"\nauto_refine = \"auto\"\nauto_refine_after_seconds = 600\n";
+    let d = start(config, Ok(json!({"rationale": "r", "title": "Clean"}))).await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    let item = capture(&mut items, "messy").await;
+    let auto = jobs(&mut ai).await.remove(0);
+    let mine = ai
+        .refine(RefineRequest {
+            item_ids: vec![item.id.clone()],
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .job
+        .unwrap();
+    // It took the auto job over.
+    assert_eq!(mine.id, auto.id);
+    assert_eq!(mine.trigger, AssistantJobTrigger::User as i32);
+    let job = done(&mut ai, &mine.id).await;
+    assert_eq!(job.state, AssistantJobState::Done as i32, "{}", job.error);
+    assert_eq!(d.asked.lock().unwrap().len(), 1);
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_auto_refine_is_tried_again_and_a_logout_is_not() {
+    let d = start_scripted(
+        AUTO,
+        vec![
+            Err(ProviderError::Timeout(120)),
+            Ok(json!({"rationale": "r", "title": "Clean"})),
+        ],
+    )
+    .await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    capture(&mut items, "messy").await;
+    let all = until(&mut ai, "the retry succeeds", |j| j.iter().all(ended)).await;
+    assert_eq!(
+        all[0].state,
+        AssistantJobState::Done as i32,
+        "{}",
+        all[0].error
+    );
+    assert_eq!(all[0].attempts, 1);
+    assert_eq!(d.asked.lock().unwrap().len(), 2);
+    d.stop().await;
+
+    let d = start(AUTO, Err(ProviderError::NotLoggedIn)).await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    capture(&mut items, "messy").await;
+    let all = until(&mut ai, "the logout fails it", |j| j.iter().all(ended)).await;
+    assert_eq!(all[0].state, AssistantJobState::Failed as i32);
+    assert_eq!(all[0].attempts, 0);
+    assert!(all[0].error.contains("not logged in"), "{}", all[0].error);
+    d.stop().await;
+
+    // Every try failing: three retries, then it fails.
+    let d = start(AUTO, Err(ProviderError::Refused("overloaded".into()))).await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    capture(&mut items, "messy").await;
+    let all = until(&mut ai, "it gives up", |j| j.iter().all(ended)).await;
+    assert_eq!(
+        (all[0].state, all[0].attempts),
+        (AssistantJobState::Failed as i32, 3)
+    );
+    assert_eq!(d.asked.lock().unwrap().len(), 4);
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_auto_refine_survives_a_restart() {
+    let config = "[assistant]\nprovider = \"claude_code\"\nauto_refine = \"auto\"\nauto_refine_after_seconds = 2\n";
+    let home = TempDir::new().unwrap();
+    let path = home.path().to_owned();
+    let d = start_at(
+        home,
+        config,
+        vec![Ok(json!({"rationale": "r", "title": "Clean"}))],
+    )
+    .await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    capture(&mut items, "messy").await;
+    // Stopped within its wait; the home is kept for the next daemon.
+    let Running {
+        _home: home,
+        shutdown,
+        task,
+        ..
+    } = d;
+    shutdown.trigger();
+    let _ = tokio::time::timeout(WAIT, task).await;
+    assert_eq!(home.path(), path);
+    let d = start_at(
+        home,
+        config,
+        vec![Ok(json!({"rationale": "r", "title": "Clean"}))],
+    )
+    .await;
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    let all = until(&mut ai, "it runs after the restart", |j| {
+        j.iter().all(ended)
+    })
+    .await;
+    assert_eq!(
+        all[0].state,
+        AssistantJobState::Done as i32,
+        "{}",
+        all[0].error
+    );
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claudes_questions_are_answered_and_the_follow_up_replaces_them() {
+    let d = start_scripted(
+        ON,
+        vec![
+            Ok(json!({"rationale": "Too vague.", "questions": ["Which thing?", "Who is dana?"]})),
+            Ok(json!({
+                "rationale": "The login test, with Dana Smith.",
+                "title": "Sort out the login test with Dana",
+                "questions": ["Anything else?"]
+            })),
+        ],
+    )
+    .await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    let item = capture(&mut items, "sort out the thing w/ dana").await;
+    let job = ai
+        .refine(RefineRequest {
+            item_ids: vec![item.id.clone()],
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .job
+        .unwrap();
+    let job = done(&mut ai, &job.id).await;
+    assert_eq!(
+        job.suggestion_ids.len(),
+        1,
+        "questions alone make a Suggestion"
+    );
+    let first = suggestions(&d).await.remove(0);
+    assert_eq!(first.questions, ["Which thing?", "Who is dana?"]);
+    assert!(first.patches.is_empty());
+    assert!(get(&mut items, &item.id).await.has_suggestion);
+
+    let follow = ai
+        .answer(AnswerRequest {
+            suggestion_id: first.id.clone(),
+            answers: vec!["the login test".into(), "Dana Smith".into()],
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .job
+        .unwrap();
+    let follow = done(&mut ai, &follow.id).await;
+    assert_eq!(
+        follow.state,
+        AssistantJobState::Done as i32,
+        "{}",
+        follow.error
+    );
+    // Claude saw the answers.
+    let prompt = d.asked.lock().unwrap()[1].clone();
+    assert!(
+        prompt.contains("Q: Which thing?\n  A: the login test"),
+        "{prompt}"
+    );
+    // The follow-up replaced the first, and asks nothing more.
+    let all = suggestions(&d).await;
+    assert_eq!(all.len(), 1);
+    assert_ne!(all[0].id, first.id);
+    assert!(all[0].questions.is_empty());
+    assert_eq!(all[0].patches.len(), 1);
+    // The first no longer takes answers.
+    let err = ai
+        .answer(AnswerRequest {
+            suggestion_id: first.id,
+            answers: vec!["x".into()],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert_eq!(err.get_details_error_info().unwrap().reason, "NO_QUESTIONS");
+    // Nor does an empty answer.
+    let err = ai
+        .answer(AnswerRequest {
+            suggestion_id: all[0].id.clone(),
+            answers: vec![],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_auto_refine_off_fails_the_refines_that_wait() {
+    let config = "[assistant]\nprovider = \"claude_code\"\nauto_refine = \"auto\"\nauto_refine_after_seconds = 600\n";
+    let d = start(config, Ok(json!({"rationale": "r", "title": "Clean"}))).await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    capture(&mut items, "messy").await;
+    std::fs::write(&d.paths.config, "[assistant]\nprovider = \"claude_code\"\n").unwrap();
+    todo_proto::v1::system_service_client::SystemServiceClient::new(d.channel().await)
+        .reload_config(todo_proto::v1::ReloadConfigRequest {})
+        .await
+        .unwrap();
+    let all = until(&mut ai, "the waiting one fails", |j| j.iter().all(ended)).await;
+    assert_eq!(all[0].state, AssistantJobState::Failed as i32);
+    assert!(all[0].error.contains("turned off"), "{}", all[0].error);
+    assert!(d.asked.lock().unwrap().is_empty());
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spooled_capture_is_refined_once_imported() {
+    let home = TempDir::new().unwrap();
+    // Spooled while no daemon ran: the daemon imports it at start.
+    let spool = paths_of(&home).spool();
+    std::fs::create_dir_all(spool.parent().unwrap()).unwrap();
+    let line = serde_json::json!({
+        "spool_id": new_ulid().to_string(),
+        "captured_at": jiff::Zoned::now().strftime("%Y-%m-%dT%H:%M:%S%:z").to_string(),
+        "text": "ping dana",
+    });
+    std::fs::write(&spool, format!("{line}\n")).unwrap();
+    let d = start_at(
+        home,
+        AUTO,
+        vec![Ok(json!({"rationale": "r", "title": "Ping Dana"}))],
+    )
+    .await;
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    let all = until(&mut ai, "the spooled capture is refined", |j| {
+        !j.is_empty() && j.iter().all(ended)
+    })
+    .await;
+    assert_eq!(all[0].trigger, AssistantJobTrigger::Auto as i32);
+    assert_eq!(
+        all[0].state,
+        AssistantJobState::Done as i32,
+        "{}",
+        all[0].error
+    );
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_refines_of_items_a_person_just_had_refined_ask_nothing_again() {
+    let d = start(AUTO, Ok(json!({"rationale": "r", "title": "Clean"}))).await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    let a = capture(&mut items, "first messy").await;
+    let b = capture(&mut items, "second messy").await;
+    // Both marked and refined within the wait: one job of the person's,
+    // which runs first; the captures' own then find the same question asked.
+    let mine = ai
+        .refine(RefineRequest {
+            item_ids: vec![a.id.clone(), b.id.clone()],
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .job
+        .unwrap();
+    done(&mut ai, &mine.id).await;
+    let all = until(&mut ai, "every job ends", |j| {
+        j.len() == 3 && j.iter().all(ended)
+    })
+    .await;
+    assert!(
+        all.iter()
+            .all(|j| j.state == AssistantJobState::Done as i32),
+        "{all:#?}"
+    );
+    assert_eq!(
+        d.asked.lock().unwrap().len(),
+        2,
+        "the auto ones asked nothing"
     );
     d.stop().await;
 }
