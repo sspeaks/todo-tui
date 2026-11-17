@@ -42,16 +42,17 @@ pub(crate) async fn refine(paths: &Paths, id: String) -> anyhow::Result<ExitCode
     let Some(made) = wait(&mut ai, &job.id).await? else {
         return Ok(ExitCode::FAILURE);
     };
-    let Some(s) = made.first().cloned() else {
+    let mut pane = SuggestionServiceClient::new(channel);
+    // The job may be one for several Items this request joined: this
+    // Item's Suggestion of those it made.
+    let Some(s) = show(&mut pane, &item.id, &made).await? else {
         print_out("Claude found nothing to change");
         return Ok(ExitCode::SUCCESS);
     };
-    let mut pane = SuggestionServiceClient::new(channel);
-    let s = show(&mut pane, &item.id, &s).await?;
-    let Some(s) = s.filter(|s| !s.questions.is_empty()) else {
+    if s.questions.is_empty() {
         print_out("Review it in the TUI: S, then ctrl-s to apply");
         return Ok(ExitCode::SUCCESS);
-    };
+    }
     // Claude asks: a terminal answers, then Claude is asked again.
     if !std::io::stdin().is_terminal() {
         print_out("Answer them in the TUI: S, then a");
@@ -81,11 +82,8 @@ pub(crate) async fn refine(paths: &Paths, id: String) -> anyhow::Result<ExitCode
     let Some(made) = wait(&mut ai, &job.id).await? else {
         return Ok(ExitCode::FAILURE);
     };
-    match made.first() {
-        Some(s) => {
-            show(&mut pane, &item.id, s).await?;
-            print_out("Review it in the TUI: S, then ctrl-s to apply");
-        }
+    match show(&mut pane, &item.id, &made).await? {
+        Some(_) => print_out("Review it in the TUI: S, then ctrl-s to apply"),
         None => print_out("Claude found nothing to change"),
     }
     Ok(ExitCode::SUCCESS)
@@ -120,12 +118,13 @@ async fn wait(
     }
 }
 
-/// Prints the Suggestion `id` of `item`: the rationale, each change, and
-/// what Claude asks. The Suggestion, if it still waits.
+/// Prints `item`'s Suggestion among `made`: the rationale, each change,
+/// and what Claude asks. The Suggestion; `None` when none of `made` is
+/// `item`'s and still waits.
 async fn show(
     pane: &mut SuggestionServiceClient<crate::conn::Conn>,
     item: &str,
-    id: &str,
+    made: &[String],
 ) -> anyhow::Result<Option<v1::Suggestion>> {
     let all = call(pane.list_suggestions(ListSuggestionsRequest {
         item_id: Some(item.to_owned()),
@@ -133,7 +132,7 @@ async fn show(
     .await
     .map_err(failed)?
     .suggestions;
-    let Some(s) = all.into_iter().find(|s| s.id == id) else {
+    let Some(s) = all.into_iter().find(|s| made.contains(&s.id)) else {
         return Ok(None);
     };
     if !s.rationale.is_empty() {

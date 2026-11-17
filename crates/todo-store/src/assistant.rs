@@ -41,6 +41,9 @@ impl JobState {
     }
 }
 
+/// Tries an auto refine gets after its first: then it fails (ADR-0012).
+pub const MAX_ATTEMPTS: u32 = 3;
+
 /// Who asked for a job: a person (Refine, Answer), or a capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
@@ -272,8 +275,9 @@ pub(crate) fn finish_tx(
     };
     tx.conn()
         .prepare_cached(
-            "UPDATE assistant_jobs SET state = ?2, error = ?3, input_tokens = ?4, output_tokens = ?5,
-                    cached_tokens = ?6, cost_usd = ?7, duration_ms = ?8, updated_at = ?9
+            "UPDATE assistant_jobs SET state = ?2, error = ?3, input_tokens = input_tokens + ?4,
+                    output_tokens = output_tokens + ?5, cached_tokens = cached_tokens + ?6,
+                    cost_usd = cost_usd + ?7, duration_ms = duration_ms + ?8, updated_at = ?9
              WHERE id = ?1",
         )?
         .execute(params![
@@ -297,25 +301,33 @@ pub(crate) fn finish_tx(
                 .execute(params![id, r.item.to_string(), hash, now])?;
         }
     }
+    // A follow-up has answered its Suggestion's questions, whatever it
+    // found: that one is done with, even when nothing replaces it.
+    let answered: Option<(String, String)> = tx
+        .conn()
+        .prepare_cached(
+            "SELECT j.answers_for, s.item_id FROM assistant_jobs j
+             JOIN suggestions s ON s.id = j.answers_for
+             WHERE j.id = ?1 AND s.state IN ('pending', 'partially_applied')",
+        )?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    if end.error.is_none()
+        && let Some((sid, item)) = answered
+    {
+        expire(tx, &sid, now)?;
+        crate::suggestion::mark(tx, codec::item_id_from_str(&item)?, today)?;
+    }
     let mut made = Vec::new();
     for r in refined
         .into_iter()
         .filter(|r| !r.patches.is_empty() || !r.questions.is_empty())
     {
-        // The newer refine replaces what an older one left waiting.
+        // The newer refine replaces what an older one left waiting: as a
+        // reject lets it go, so neither a redo of its undone apply nor an
+        // undo of its done one brings it back.
         for old in waiting_of(tx.conn(), r.item)? {
-            tx.conn()
-                .prepare_cached(
-                    "UPDATE suggestion_patches SET state = 'rejected'
-                     WHERE suggestion_id = ?1 AND state = 'pending'",
-                )?
-                .execute([&old])?;
-            tx.conn()
-                .prepare_cached(
-                    "UPDATE suggestions SET state = 'expired', updated_at = ?2 WHERE id = ?1",
-                )?
-                .execute(params![old, now])?;
-            crate::outbox::record_suggestion(tx, &old)?;
+            expire(tx, &old, now)?;
         }
         let sid = new_ulid().to_string();
         let questions = (!r.questions.is_empty())
@@ -363,6 +375,17 @@ pub(crate) fn finish_tx(
     Ok(made)
 }
 
+/// The Suggestion `id` expired: replaced, or its questions answered. Let go
+/// as a reject would be (ADR-0012), and streamed.
+fn expire(tx: &mut WriteTx<'_>, id: &str, now: i64) -> Result<()> {
+    crate::suggestion::let_go(tx.conn(), id)?;
+    tx.conn()
+        .prepare_cached("UPDATE suggestions SET state = 'expired', updated_at = ?2 WHERE id = ?1")?
+        .execute(params![id, now])?;
+    crate::outbox::record_suggestion(tx, id)?;
+    Ok(())
+}
+
 /// Claude's Suggestions that wait on `item`.
 fn waiting_of(conn: &Connection, item: ItemId) -> Result<Vec<String>> {
     let rows = conn
@@ -381,18 +404,21 @@ fn waiting_of(conn: &Connection, item: ItemId) -> Result<Vec<String>> {
 /// over: it asks with answers.
 pub(crate) fn join_tx(conn: &Connection, item: ItemId, at: Timestamp) -> Result<Option<String>> {
     let like = format!("%\"{item}\"%");
-    let found: Option<(String, String, String)> = conn
+    let found: Option<(String, String)> = conn
         .prepare_cached(
-            "SELECT id, state, trigger FROM assistant_jobs
+            "SELECT id, trigger FROM assistant_jobs
              WHERE state IN ('queued', 'running') AND item_ids LIKE ?1 AND answers_for IS NULL
              ORDER BY trigger = 'auto', created_at LIMIT 1",
         )?
-        .query_row([like], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_row([like], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
-    let Some((id, state, trigger)) = found else {
+    let Some((id, trigger)) = found else {
         return Ok(None);
     };
-    if state == "queued" && trigger == "auto" {
+    // Theirs from now on: run at once, not retried, not dropped when auto
+    // refine is turned off, and asking what it asked before. A running one
+    // the runner reads again before each Item.
+    if trigger == "auto" {
         conn.prepare_cached(
             "UPDATE assistant_jobs SET trigger = 'user', not_before = NULL, updated_at = ?2
              WHERE id = ?1",
@@ -484,8 +510,17 @@ pub(crate) fn jobs_tx(conn: &Connection, limit: usize) -> Result<Vec<Job>> {
 /// capture's are queued again, to run as they would have. How many failed.
 pub(crate) fn abandon_tx(conn: &Connection, at: Timestamp) -> Result<usize> {
     let at = ts_to_sql(at)?;
+    // One left running counts as a failed try, so one that stops the daemon
+    // every time it runs ends after the retries, as any other failure.
     conn.prepare_cached(
-        "UPDATE assistant_jobs SET state = 'queued', updated_at = ?1
+        "UPDATE assistant_jobs SET state = 'failed', updated_at = ?1,
+                error = 'the daemon stopped while it ran, each time'
+         WHERE state = 'running' AND trigger = 'auto' AND attempts >= ?2",
+    )?
+    .execute(params![at, MAX_ATTEMPTS])?;
+    conn.prepare_cached(
+        "UPDATE assistant_jobs SET state = 'queued', attempts = attempts + 1, updated_at = ?1,
+                error = 'the daemon stopped while it ran'
          WHERE state = 'running' AND trigger = 'auto'",
     )?
     .execute([at])?;
@@ -496,6 +531,25 @@ pub(crate) fn abandon_tx(conn: &Connection, at: Timestamp) -> Result<usize> {
              WHERE state IN ('queued', 'running') AND trigger = 'user'",
         )?
         .execute([at])?)
+}
+
+/// The jobs left running, whatever their age, oldest first.
+pub(crate) fn running_tx(conn: &Connection) -> Result<Vec<Job>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SELECT_JOB} WHERE state = 'running' ORDER BY created_at"
+    ))?;
+    let rows = stmt.query_map([], read_job)?;
+    rows.map(|r| r?).collect()
+}
+
+/// The job `id` failed as `why`, without reading it: for one whose row
+/// cannot be read, so the runner does not take it again.
+pub(crate) fn fail_tx(conn: &Connection, id: &str, why: &str, at: Timestamp) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE assistant_jobs SET state = 'failed', error = ?2, updated_at = ?3 WHERE id = ?1",
+    )?
+    .execute(params![id, why, ts_to_sql(at)?])?;
+    Ok(())
 }
 
 /// The capture's auto jobs that wait, failed with `why`: auto refine was

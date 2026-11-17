@@ -470,6 +470,37 @@ describe("space r: Claude refines (ADR-0010)", () => {
     await vi.waitFor(() => expect(fd.daemon.items.get(id)?.hasSuggestion).toBe(false));
   });
 
+  it("alt+backspace edits an answer, and the follow-up of a ticked Suggestion arrives ticked (review M15)", async () => {
+    const fd = fakeDaemon([item("ping dana")]);
+    fd.daemon.setConfig(assistant);
+    const itemId = [...fd.daemon.items.values()][0]!.id;
+    fd.daemon.setRefine(() => ({ rationale: "r", patches: [{ field: ItemField.TITLE, expectedOld: str("ping dana"), new: str("Ask Dana Smith") }] }));
+    fd.daemon.putSuggestion({
+      itemId,
+      kind: SuggestionKind.REFINE,
+      source: SuggestionSource.CLAUDE,
+      rationale: "r",
+      questions: ["Who is dana?", "About what?"],
+      patches: [{ field: ItemField.TITLE, expectedOld: str("ping dana"), new: str("Ask Dana") }],
+    });
+    const t = renderTui({ daemon: fd, columns: 100, rows: 20 });
+    await t.live();
+    await t.press("S");
+    await t.waitFrame((f) => expect(f).toMatch(/\[x\] title/));
+    await t.press("aDana Smith<enter>");
+    await t.waitFrame((f) => expect(f).toContain("About what? (2/2)"));
+    // A word edit stays on the line; the first answer is kept.
+    await t.press("the deck<alt+backspace>report<enter>");
+    await vi.waitFor(() => expect(fd.daemon.lastAnswers).toEqual([
+      { question: "Who is dana?", answer: "Dana Smith" },
+      { question: "About what?", answer: "the report" },
+    ]));
+    // The replacement starts ticked: ctrl-s applies it.
+    await t.waitFrame((f) => expect(f).toMatch(/\[x\] title +ping dana \(now\) → Ask Dana Smith/));
+    await t.press("<ctrl+s>");
+    await vi.waitFor(() => expect(fd.daemon.items.get(itemId)?.title).toBe("Ask Dana Smith"));
+  });
+
   it("a on a Suggestion without questions says so, and esc while answering goes back to the pane", async () => {
     const fd = fakeDaemon([item("ping dana")]);
     fd.daemon.setConfig(assistant);

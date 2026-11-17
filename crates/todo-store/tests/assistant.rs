@@ -8,7 +8,7 @@ use jiff::civil::{Date, date};
 use todo_core::suggestion::SuggestionState;
 use todo_core::{CaptureDraft, CreatedVia, FieldValue, ItemField, ItemId, Priority, Topic};
 use todo_store::assistant::{AnswerRefused, AutoRefine, JobEnd, JobState, Next, Refined, Trigger};
-use todo_store::{ApplyInput, CaptureInput, Resource, Store};
+use todo_store::{ApplyInput, CaptureInput, Resource, Store, UndoInput};
 
 const TODAY: Date = date(2026, 11, 16);
 
@@ -459,4 +459,227 @@ async fn the_migration_marks_items_claude_waits_on() {
     drop(conn);
     let store = Store::open(&path).unwrap();
     assert!(has_suggestion(&store, item_id).await);
+}
+
+fn undo_input(at: i64) -> UndoInput {
+    UndoInput {
+        request_id: todo_core::new_ulid().to_string(),
+        expected_op_id: None,
+        now: ts(at),
+        today: TODAY,
+    }
+}
+
+#[tokio::test]
+async fn questions_alone_can_be_rejected() {
+    // Review M15: a Suggestion with no patches has nothing pending to reject.
+    let (_dir, store) = open();
+    let (item, _) = store
+        .capture(capture("sort out the thing", 0, None))
+        .await
+        .unwrap();
+    let job = store
+        .queue_refine(vec![item.id], "m".into(), ts(1))
+        .await
+        .unwrap();
+    let asks = Refined {
+        patches: Vec::new(),
+        ..priority(item.id, &["Which thing?"], "h")
+    };
+    let made = finish(&store, &job, vec![asks], 2).await;
+    assert!(has_suggestion(&store, item.id).await);
+    store
+        .reject_suggestion(
+            todo_core::new_ulid().to_string(),
+            made[0].clone(),
+            ts(3),
+            TODAY,
+        )
+        .await
+        .unwrap();
+    assert!(!has_suggestion(&store, item.id).await);
+    assert!(
+        store
+            .list_suggestions(Some(item.id))
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    let s = store.suggestion(made[0].clone()).await.unwrap().unwrap();
+    assert_eq!(s.state, SuggestionState::Rejected);
+}
+
+#[tokio::test]
+async fn a_replaced_suggestion_stays_replaced_through_undo_and_redo() {
+    // Review M15: an undo of its apply must not offer it again, nor a redo
+    // set its value over the newer one's.
+    let (_dir, store) = open();
+    let (item, _) = store.capture(capture("x", 0, None)).await.unwrap();
+    let job = store
+        .queue_refine(vec![item.id], "m".into(), ts(1))
+        .await
+        .unwrap();
+    let two = Refined {
+        patches: vec![
+            (
+                ItemField::Priority,
+                FieldValue::Priority(Priority::None),
+                FieldValue::Priority(Priority::High),
+            ),
+            (
+                ItemField::Title,
+                FieldValue::String("x".into()),
+                FieldValue::String("Clean".into()),
+            ),
+        ],
+        ..priority(item.id, &[], "h1")
+    };
+    let first = finish(&store, &job, vec![two], 2).await;
+    let (all, _) = store.list_suggestions(Some(item.id)).await.unwrap();
+    // Apply the priority only: partly applied.
+    store
+        .apply_suggestion_patches(ApplyInput {
+            request_id: todo_core::new_ulid().to_string(),
+            patch_ids: vec![all[0].patches[0].id.clone()],
+            confirm_not_mine: false,
+            now: ts(3),
+            today: TODAY,
+        })
+        .await
+        .unwrap();
+    // A newer refine replaces it.
+    let job = store
+        .queue_refine(vec![item.id], "m".into(), ts(4))
+        .await
+        .unwrap();
+    let second = finish(&store, &job, vec![priority(item.id, &[], "h2")], 5).await;
+    // Undo the apply: the first is not offered again.
+    store.undo(undo_input(6)).await.unwrap();
+    let (all, _) = store.list_suggestions(Some(item.id)).await.unwrap();
+    assert_eq!(all.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), second);
+    let old = store.suggestion(first[0].clone()).await.unwrap().unwrap();
+    assert_eq!(old.state, SuggestionState::Expired);
+}
+
+#[tokio::test]
+async fn a_replaced_suggestions_undone_apply_is_off_the_redo_stack() {
+    let (_dir, store) = open();
+    let (item, _) = store.capture(capture("x", 0, None)).await.unwrap();
+    let job = store
+        .queue_refine(vec![item.id], "m".into(), ts(1))
+        .await
+        .unwrap();
+    finish(&store, &job, vec![priority(item.id, &[], "h1")], 2).await;
+    let (all, _) = store.list_suggestions(Some(item.id)).await.unwrap();
+    store
+        .apply_suggestion_patches(ApplyInput {
+            request_id: todo_core::new_ulid().to_string(),
+            patch_ids: vec![all[0].patches[0].id.clone()],
+            confirm_not_mine: false,
+            now: ts(3),
+            today: TODAY,
+        })
+        .await
+        .unwrap();
+    store.undo(undo_input(4)).await.unwrap();
+    // Replaced while its apply waits to be redone.
+    let job = store
+        .queue_refine(vec![item.id], "m".into(), ts(5))
+        .await
+        .unwrap();
+    finish(&store, &job, vec![priority(item.id, &[], "h2")], 6).await;
+    let out = store.redo(undo_input(7)).await.unwrap();
+    assert_eq!(
+        store
+            .get_item(item.id, TODAY)
+            .await
+            .unwrap()
+            .item
+            .core
+            .priority,
+        Priority::None,
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_persons_refine_makes_a_running_auto_one_theirs_and_a_restart_counts_as_a_try() {
+    let (_dir, store) = open();
+    let (item, _) = store.capture(capture("x", 0, Some(0))).await.unwrap();
+    let auto = store.jobs(1).await.unwrap()[0].id.clone();
+    store.start_job(auto.clone(), ts(1)).await.unwrap();
+    let mine = store
+        .queue_refine(vec![item.id], "m".into(), ts(2))
+        .await
+        .unwrap();
+    assert_eq!(mine, auto);
+    assert_eq!(
+        store.job(mine).await.unwrap().unwrap().trigger,
+        Trigger::User
+    );
+
+    // An auto job left running by a stopped daemon, again and again, ends.
+    let (other, _) = store.capture(capture("y", 3, Some(0))).await.unwrap();
+    let id = store
+        .jobs(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|j| j.item_ids == vec![other.id])
+        .unwrap()
+        .id;
+    for n in 1..=4 {
+        store.start_job(id.clone(), ts(10 + n)).await.unwrap();
+        store.abandon_jobs(ts(10 + n)).await.unwrap();
+    }
+    let job = store.job(id).await.unwrap().unwrap();
+    assert_eq!((job.state, job.attempts), (JobState::Failed, 3));
+}
+
+#[tokio::test]
+async fn a_follow_up_that_finds_nothing_still_settles_the_questions() {
+    // Review M15: else the answered questions wait on, to be paid again.
+    let (_dir, store) = open();
+    let (item, _) = store
+        .capture(capture("sort out the thing", 0, None))
+        .await
+        .unwrap();
+    let job = store
+        .queue_refine(vec![item.id], "m".into(), ts(1))
+        .await
+        .unwrap();
+    let asks = Refined {
+        patches: Vec::new(),
+        ..priority(item.id, &["Which thing?"], "h")
+    };
+    let sid = finish(&store, &job, vec![asks], 2).await.remove(0);
+    let follow = store
+        .queue_answer(
+            sid.clone(),
+            vec!["none, never mind".into()],
+            "m".into(),
+            ts(3),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let nothing = Refined {
+        patches: Vec::new(),
+        ..priority(item.id, &[], "h2")
+    };
+    assert!(finish(&store, &follow, vec![nothing], 4).await.is_empty());
+    assert!(
+        store
+            .list_suggestions(Some(item.id))
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert!(!has_suggestion(&store, item.id).await);
+    assert_eq!(
+        store.suggestion(sid).await.unwrap().unwrap().state,
+        SuggestionState::Expired
+    );
 }

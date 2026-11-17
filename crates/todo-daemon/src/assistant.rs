@@ -103,20 +103,12 @@ pub(crate) async fn run(
 ) {
     let mut changes = config.subscribe();
     // A job this daemon ran that a panic left running: a person's ends as
-    // failed, a capture's runs again.
-    if let Ok(left) = store.jobs(50).await {
-        for j in left.iter().filter(|j| j.state == JobState::Running) {
+    // failed, a capture's runs again, as a failed try (so one that panics
+    // every time ends after its retries).
+    if let Ok(left) = store.running_jobs().await {
+        for j in &left {
             match j.trigger {
-                Trigger::User => {
-                    let end = JobEnd {
-                        error: Some("the assistant stopped while it ran; ask again".into()),
-                        ..no_usage()
-                    };
-                    let _ = store
-                        .finish_job(j.id.clone(), end, Vec::new(), Timestamp::now(), today())
-                        .await;
-                }
-                Trigger::Auto => {
+                Trigger::Auto if j.attempts < todo_store::assistant::MAX_ATTEMPTS => {
                     let _ = store
                         .retry_job(
                             j.id.clone(),
@@ -125,6 +117,15 @@ pub(crate) async fn run(
                             Timestamp::now(),
                             Timestamp::now(),
                         )
+                        .await;
+                }
+                _ => {
+                    let end = JobEnd {
+                        error: Some("the assistant stopped while it ran; ask again".into()),
+                        ..no_usage()
+                    };
+                    let _ = store
+                        .finish_job(j.id.clone(), end, Vec::new(), Timestamp::now(), today())
                         .await;
                 }
             }
@@ -141,10 +142,18 @@ pub(crate) async fn run(
         };
         let sleep = match next {
             Next::Run(id) => {
-                if let Err(e) = one(&store, &config, &run, &retry, &id).await {
-                    tracing::warn!(job = %id, error = %e, "an assistant job failed to record");
+                let Err(e) = one(&store, &config, &run, &retry, &id).await else {
+                    continue;
+                };
+                tracing::warn!(job = %id, error = %e, "an assistant job failed to record");
+                // Not taken again: a row that cannot be read or written
+                // would otherwise be the next job forever. If even that
+                // fails, the store is in trouble: wait before the next.
+                let why = format!("the job could not be recorded: {e}");
+                if store.fail_job(id, why, Timestamp::now()).await.is_ok() {
+                    continue;
                 }
-                continue;
+                Duration::from_secs(5)
             }
             Next::At(at) => Timestamp::now()
                 .duration_until(at)
@@ -221,7 +230,7 @@ async fn one(
         Ok(()) => {}
         Err(Failed { why, again }) => {
             let wait = retry.get(job.attempts as usize);
-            if job.trigger == Trigger::Auto
+            if trigger_now(store, &job).await == Trigger::Auto
                 && again
                 && let Some(&wait) = wait
             {
@@ -275,7 +284,9 @@ async fn items(
         let Some(assistant) = config.current().assistant.clone() else {
             return Err(String::from("the assistant was turned off ([assistant] provider)").into());
         };
-        if job.trigger == Trigger::Auto && !assistant.auto_refine {
+        // A person who asked for it meanwhile made it theirs.
+        let auto = trigger_now(store, job).await == Trigger::Auto;
+        if auto && !assistant.auto_refine {
             return Err(String::from("auto refine was turned off").into());
         }
         let item = match store.get_item(*item_id, today).await {
@@ -283,7 +294,7 @@ async fn items(
             Ok(_) | Err(todo_store::StoreError::NotFound(_)) => continue,
             Err(e) => return Err(format!("reading the item failed: {e}").into()),
         };
-        if job.trigger == Trigger::Auto && item.status().is_closed() {
+        if auto && item.status().is_closed() {
             continue;
         }
         let found = store
@@ -300,7 +311,7 @@ async fn items(
         };
         let task = refine::task(&item, &ctx);
         let hash = input_hash(&assistant.model, &task);
-        if job.trigger == Trigger::Auto
+        if auto
             && store
                 .asked(*item_id, hash.clone())
                 .await
@@ -338,6 +349,15 @@ async fn items(
         });
     }
     Ok(())
+}
+
+/// Who the job is for now: a person's refine may have taken a capture's
+/// over since it started.
+async fn trigger_now(store: &Store, job: &Job) -> Trigger {
+    match store.job(job.id.clone()).await {
+        Ok(Some(now)) => now.trigger,
+        _ => job.trigger,
+    }
 }
 
 /// What Claude is asked, as a hash: the model, the prompt's version and the

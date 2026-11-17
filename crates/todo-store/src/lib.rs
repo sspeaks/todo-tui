@@ -1249,6 +1249,17 @@ impl Store {
             .await
     }
 
+    /// The assistant's jobs left running, whatever their age.
+    pub async fn running_jobs(&self) -> Result<Vec<assistant::Job>> {
+        self.read(assistant::running_tx).await
+    }
+
+    /// Fails the job `id` as `why` says, without reading it.
+    pub async fn fail_job(&self, id: String, why: String, now: Timestamp) -> Result<()> {
+        self.write(move |tx| assistant::fail_tx(tx.conn(), &id, &why, now))
+            .await
+    }
+
     /// Fails the capture refines that wait, as `why` says; how many.
     pub async fn drop_auto_jobs(&self, why: String, now: Timestamp) -> Result<usize> {
         self.write(move |tx| assistant::drop_auto_tx(tx.conn(), &why, now))

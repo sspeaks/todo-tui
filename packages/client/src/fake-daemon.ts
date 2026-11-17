@@ -1066,10 +1066,13 @@ export class FakeDaemon {
       if (!item || item.deletedAt !== undefined) throw errorInfo(Code.NotFound, "ITEM_NOT_FOUND", `item ${id} not found`, { item_id: id });
     }
     // One Item a waiting job holds: that job, as the daemon joins it.
+    // Never a follow-up: it asks with answers.
     const waiting =
       !answers.length &&
       ids.length === 1 &&
-      [...this.jobs.values()].find((j) => (j.state === AssistantJobState.QUEUED || j.state === AssistantJobState.RUNNING) && j.itemIds.includes(ids[0]!));
+      [...this.jobs.values()].find(
+        (j) => (j.state === AssistantJobState.QUEUED || j.state === AssistantJobState.RUNNING) && j.itemIds.includes(ids[0]!) && !this.followUps.has(j.id),
+      );
     if (waiting) return { job: waiting };
     const job = create(AssistantJobSchema, {
       id: ulid(),
@@ -1092,6 +1095,15 @@ export class FakeDaemon {
           return;
         }
         const questions = answers.length ? [] : (out.questions ?? []).slice(0, 3);
+        // A follow-up settles the Suggestion it answered, whatever it found.
+        const answered = this.followUps.get(job.id);
+        const asked = answered === undefined ? undefined : this.suggestions.get(answered);
+        if (asked && waits(asked)) {
+          asked.state = SuggestionState.EXPIRED;
+          this.revision++;
+          this.publish({ revision: this.revision, topic: Topic.SUGGESTION, id: asked.id, resource: { case: "suggestion", value: asked } });
+          this.flag(asked.itemId);
+        }
         if (!out.patches.length && !questions.length) continue;
         // The newer refine replaces what an older one left waiting.
         for (const old of [...this.suggestions.values()]) {
@@ -1122,9 +1134,17 @@ export class FakeDaemon {
     if (answers.length > s.questions.length || answers.every((a) => !a.trim())) {
       throw badRequest("answers", "must answer at least one question, and no more than were asked");
     }
+    // A second answer while the follow-up waits joins it, as the daemon's.
+    const waiting = [...this.followUps].find(([id, answered]) => answered === s.id && this.jobs.get(id)?.state !== AssistantJobState.DONE && this.jobs.get(id)?.state !== AssistantJobState.FAILED);
+    if (waiting) return { job: this.jobs.get(waiting[0])! };
     this.lastAnswers = s.questions.flatMap((question, i) => (answers[i]?.trim() ? [{ question, answer: answers[i]!.trim() }] : []));
-    return this.refine([s.itemId], this.lastAnswers);
+    const out = this.refine([s.itemId], this.lastAnswers);
+    this.followUps.set(out.job.id, s.id);
+    return out;
   }
+
+  /** Each follow-up job, with the Suggestion it answers. */
+  private readonly followUps = new Map<string, string>();
 
   /**
    * Promote (`key` undefined: a new issue in `project`, else promote_default's)

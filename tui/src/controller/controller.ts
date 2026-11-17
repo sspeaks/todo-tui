@@ -103,7 +103,7 @@ export interface ToastOptions {
 const NAVIGATION: ReadonlySet<Action["type"]> = new Set(["move", "top", "bottom", "half_page", "view", "view_step"]);
 
 /** The modes that edit a line of text, where alt+X can be a word edit. */
-const TEXT_MODES: ReadonlySet<Mode["kind"]> = new Set(["quickAdd", "prompt", "command", "search", "query"]);
+const TEXT_MODES: ReadonlySet<Mode["kind"]> = new Set(["quickAdd", "prompt", "command", "search", "query", "answer"]);
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 

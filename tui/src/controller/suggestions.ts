@@ -236,7 +236,11 @@ export class Suggestions {
 
   /** Sends the answers; Claude asks again in the background, and the toast says so. */
   private async send(mode: Extract<Mode, { kind: "answer" }>, answers: string[]): Promise<void> {
-    this.c.setMode(mode.back);
+    // The answered Suggestion's ticks go: its replacement arrives ticked
+    // (arrived), which a leftover tick would stop.
+    const answered = this.rows().find((r) => r.suggestion.id === mode.suggestionId)?.suggestion;
+    const ticked = new Set([...mode.back.ticked].filter((id) => !answered?.patches.some((p) => p.id === id)));
+    this.c.setMode({ ...mode.back, ticked });
     if (answers.every((a) => !a)) return this.c.toast("info", "No answer given: nothing sent");
     let id: string;
     try {

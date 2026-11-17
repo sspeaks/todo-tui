@@ -32,7 +32,8 @@ and status, with what Jira refuses or overwrites kept in a Suggestions pane
 links it to one (`L`); M14 makes Jira's users People, so `~dana` and `w`
 name a coworker and a meeting invites them; see [Jira sync](#jira-sync). The first Claude milestone (M12) refines
 an item on request through your own Claude Code: `space r` or `todo refine`;
-see [Claude refines an item](#claude-refines-an-item). A phone app (Expo) can
+M15 can refine each capture by itself, and lets Claude ask when your text is
+too terse; see [Claude refines an item](#claude-refines-an-item). A phone app (Expo) can
 capture, browse the views and complete items over Tailscale; see
 [Phone app](#phone-app). The CLI captures, undoes and counts;
 listing, editing and completing items happen in the TUI or through Claude Code.
@@ -720,6 +721,8 @@ its text gives. It only proposes; you tick what you want.
    # model = "claude-haiku-5-5"     # else Claude Code's own default
    # style_notes = "titles imperative, under 60 characters"
    # include_private_notes = false  # private notes are never sent unless true
+   # auto_refine = "auto"           # refine each capture by itself (default "on_request")
+   # auto_refine_after_seconds = 30 # how long after the capture
    ```
 
 2. In the TUI, `space r` on an item (or the marked ones), or `:refine`. The
@@ -728,14 +731,25 @@ its text gives. It only proposes; you tick what you want.
    `enter` unticks one, `ctrl-s` applies the rest as one change (`u` undoes
    it), `r` rejects them all. An item that looks like a duplicate is named
    there.
+4. When the text is too terse to read ("sort out the thing w/ dana"),
+   Claude asks instead: its questions show under the item in `S`. `a`
+   asks them one at a time below (an empty answer skips one), and Claude
+   tries again with your answers, once.
+
+With `auto_refine = "auto"`, each item you capture (in the TUI, with
+`todo add`, or on the phone; not through Claude Code) is refined by itself
+half a minute later, quietly: its row shows `✦` when Claude has something
+for you. If Claude cannot be reached it tries again after 1, 5 and 30
+minutes; an item you have not changed since is not asked about twice.
 
 From the shell, `todo refine <id>` (the short id `todo add` prints) waits
-and prints what Claude proposes; `todo assistant usage` lists the requests
-and what they cost. Nothing runs by itself: each refine is one you asked
-for. The daemon runs your `claude` CLI headless with no tools, so Claude
-sees only the item, the labels you use and the titles of similar items,
-billed to the plan Claude Code is logged into
-([ADR-0010](docs/adr/0010-claude-code-provider.md)).
+and prints what Claude proposes, and asks you Claude's questions if it has
+any; `todo assistant usage` lists the requests (`refine` or `auto refine`)
+and what they cost. The daemon runs your `claude` CLI headless with no
+tools, so Claude sees only the item, the labels you use and the titles of
+similar items, billed to the plan Claude Code is logged into
+([ADR-0010](docs/adr/0010-claude-code-provider.md),
+[ADR-0012](docs/adr/0012-auto-refine.md)).
 
 ### Claude Code
 
@@ -751,7 +765,7 @@ claude mcp add --scope user todo -- todo mcp
 | `todo_get`, `todo_status`, `todo_views` | One item in full; the counts; the views |
 | `todo_l48` | The L48 / N48 report, as `todo l48` prints it |
 | `todo_meeting_link` | A Teams new-meeting link for items, prefilled as `M` fills it |
-| `todo_suggestions` | What waits to review (Jira conflicts and refusals, Claude's refines); applying one is yours, in the TUI's `S` |
+| `todo_suggestions` | What waits to review (Jira conflicts and refusals, Claude's refines and questions); applying or answering one is yours, in the TUI's `S` |
 | `todo_promote`, `todo_link` | Make a todo a Jira issue (ask first: it is real); link one to an issue by key |
 | `todo_people` | The people sync knows, with a `person_id` for `todo_update`'s `waiting_on: "person:<id>"`; `jira: true` also asks Jira's directory |
 | `todo_capture` | A capture, as `todo add` takes it (tokens and all) |

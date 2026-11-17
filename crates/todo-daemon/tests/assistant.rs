@@ -679,9 +679,10 @@ async fn claudes_questions_are_answered_and_the_follow_up_replaces_them() {
     assert!(first.patches.is_empty());
     assert!(get(&mut items, &item.id).await.has_suggestion);
 
+    // The id in lower case is the same Suggestion (review M15).
     let follow = ai
         .answer(AnswerRequest {
-            suggestion_id: first.id.clone(),
+            suggestion_id: first.id.to_ascii_lowercase(),
             answers: vec!["the login test".into(), "Dana Smith".into()],
         })
         .await

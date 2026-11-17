@@ -608,6 +608,11 @@ pub(crate) fn on_undo(
         }
     }
     for id in &changed {
+        // One a newer refine replaced stays replaced; its patches' states
+        // follow the field, but it is not offered again.
+        if expired(conn, id)? {
+            continue;
+        }
         settle(conn, id, at)?;
     }
     // The refusals the apply cleared count again while their patch waits
@@ -671,16 +676,27 @@ pub(crate) fn reject_tx(
     }
     let before = load_suggestion(conn, &id)?.ok_or_else(not_found)?;
     op.summary = format!("reject suggestion on {}", title_of(conn, before.item_id)?);
-    let waiting = before
-        .patches
-        .iter()
-        .any(|p| p.state == PatchState::Pending);
+    // Claude's questions alone wait too, with no patch to reject.
+    let asks = !before.questions.is_empty()
+        && matches!(
+            before.state,
+            SuggestionState::Pending | SuggestionState::PartiallyApplied
+        );
+    let waiting = asks
+        || before
+            .patches
+            .iter()
+            .any(|p| p.state == PatchState::Pending);
     let revision = if waiting {
         conn.prepare_cached(
             "UPDATE suggestion_patches SET state = 'rejected' WHERE suggestion_id = ?1 AND state = 'pending'",
         )?
         .execute([&id])?;
         settle(conn, &id, now)?;
+        if before.patches.is_empty() {
+            conn.prepare_cached("UPDATE suggestions SET state = 'rejected' WHERE id = ?1")?
+                .execute([&id])?;
+        }
         // A refusal let go is dealt with: it no longer counts as failed.
         if refusal(conn, &id)? {
             let fields: Vec<ItemField> = before
@@ -717,6 +733,15 @@ pub(crate) fn reject_tx(
     })
 }
 
+/// Whether the Suggestion `id` expired: a newer refine replaced it.
+fn expired(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT state = 'expired' FROM suggestions WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// Whether the Suggestion `id` is a push_failed one: Jira refused it.
 fn refusal(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn
@@ -724,6 +749,16 @@ fn refusal(conn: &Connection, id: &str) -> Result<bool> {
         .query_row([id], |r| r.get(0))
         .optional()?
         .unwrap_or(false))
+}
+
+/// A Suggestion no longer offered (a newer refine replaced it): its undone
+/// applies off the redo stack, and its done ones no longer reopen it when
+/// undone. Its own state and pending patches are the caller's.
+pub(crate) fn let_go(conn: &Connection, id: &str) -> Result<()> {
+    discard_redo(conn, id)?;
+    conn.prepare_cached("UPDATE suggestion_patches SET state = 'rejected' WHERE suggestion_id = ?1 AND state = 'pending'")?
+        .execute([id])?;
+    Ok(())
 }
 
 /// Takes off the redo stack each undone apply of the Suggestion `id`.

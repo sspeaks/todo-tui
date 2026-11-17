@@ -134,9 +134,9 @@ impl AssistantService for Assistants {
     ) -> Result<Response<AnswerResponse>, Status> {
         let model = self.model()?;
         let req = request.into_inner();
-        if req.suggestion_id.parse::<ulid::Ulid>().is_err() {
+        let Some(suggestion_id) = super::item::canonical_ulid(&req.suggestion_id) else {
             return Err(error::bad_request("suggestion_id", "must be a ULID"));
-        }
+        };
         if req.answers.iter().any(|a| a.len() > MAX_ANSWER) {
             return Err(error::bad_request(
                 "answers",
@@ -146,7 +146,7 @@ impl AssistantService for Assistants {
         let queued = self
             .0
             .store
-            .queue_answer(req.suggestion_id, req.answers, model, Timestamp::now())
+            .queue_answer(suggestion_id, req.answers, model, Timestamp::now())
             .await
             .map_err(error::store)?;
         let id = match queued {
