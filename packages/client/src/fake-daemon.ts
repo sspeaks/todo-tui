@@ -3505,9 +3505,13 @@ function withWaitingField(waiting: Waiting, path: string, value: unknown, prefix
   switch (path) {
     case "waiting.on":
       if (value === undefined) throw badRequest(`${prefix}item.waiting.on`, "clear waiting instead");
-      out.on = waitingOn(value as PersonRef, prefix);
-      // The first only; one of the others now the first is not kept twice.
-      out.others = out.others.filter((o) => personKey(o) !== personKey(out.on!));
+      {
+        // The first only; one of the others made the first swaps places with it.
+        const on = waitingOn(value as PersonRef, prefix);
+        const at = out.others.findIndex((o) => personKey(o) === personKey(on));
+        if (at >= 0 && out.on) out.others[at] = out.on;
+        out.on = on;
+      }
       break;
     case "waiting.reason":
       out.reason = value as string;

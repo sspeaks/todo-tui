@@ -39,6 +39,7 @@ import {
   parseLabelEdits,
   parseLabels,
   lastNameStart,
+  nameStarts,
   parseWaiting,
   sameLabels,
   waitingNames,
@@ -394,7 +395,7 @@ export class Prompts {
       const w = parseWaiting(text);
       if (!w.person && w.date === undefined) return info(`enter clears waiting${bulk > 1 ? ` on ${bulk} items` : ""}`);
       if (!w.person) return warn("who is it waiting on? type a name before the ^date");
-      const who = waitingNames(w.person)
+      const who = waitingNames(w.person, (n) => this.isName(n))
         .map((n) => this.whoText(n))
         .join(", ");
       if (w.date === undefined) return info(`→ ⧗${who}`);
@@ -458,9 +459,13 @@ export class Prompts {
    * typed (online only) and completes from what it finds.
    */
   private async complete(mode: Prompt): Promise<void> {
-    // The name being typed: after the last comma.
+    // The name being typed: after a comma, the earliest that some choice
+    // starts with (so "Speaks, Se" completes "Speaks, Seth"), else the last.
     const head = waitingPrefix(mode.line.text);
-    const typed = head.slice(lastNameStart(head));
+    const from = (at: number) => head.slice(at).trim().toLowerCase();
+    const has = (at: number) => (mode.people ?? []).some((p) => p.name.toLowerCase().startsWith(from(at)));
+    const at = nameStarts(head).find((s) => from(s) && has(s)) ?? lastNameStart(head);
+    const typed = head.slice(at);
     const prefix = typed.trim().toLowerCase();
     const starts = (list: readonly WaitingChoice[]) => list.filter((p) => p.name.toLowerCase().startsWith(prefix));
     if (starts(mode.people ?? []).length || !prefix) return this.fill(mode, starts(mode.people ?? []));
@@ -498,7 +503,14 @@ export class Prompts {
   private fill(mode: Prompt, matches: readonly WaitingChoice[]): void {
     if (!matches.length) return;
     const all = waitingPrefix(mode.line.text);
-    const before = all.slice(0, lastNameStart(all));
+    // From where the matches' names begin: the earliest start they share.
+    const lower = matches.map((m) => m.name.toLowerCase());
+    const start =
+      nameStarts(all).find((s) => {
+        const t = all.slice(s).trim().toLowerCase();
+        return t && lower.every((n) => n.startsWith(t));
+      }) ?? lastNameStart(all);
+    const before = all.slice(0, start);
     const typed = all.slice(before.length);
     const after = mode.line.text.slice(all.length);
     const prefix = typed.trim().toLowerCase();
@@ -510,10 +522,19 @@ export class Prompts {
     this.edit(mode, { text: head + after, cursor: [...head].length });
   }
 
+  /** Whether `name` is one whole name known here (a choice or a Person), commas and all. */
+  private isName(name: string): boolean {
+    const n = name.trim().toLowerCase();
+    const { mode } = this.c.state;
+    const list = mode.kind === "prompt" && mode.prompt === "waiting" ? (mode.people ?? []) : [];
+    if (list.some((p) => p.name.toLowerCase() === n)) return true;
+    return [...this.c.store.people.getSnapshot().people.values()].some((p) => p.displayName.toLowerCase() === n);
+  }
+
   /** Who enter saves for each of `person`'s names, in order, none twice; undefined when one could not be made. */
   private async refsFor(person: string): Promise<PersonRefInit[] | undefined> {
     const out: PersonRefInit[] = [];
-    for (const name of waitingNames(person)) {
+    for (const name of waitingNames(person, (n) => this.isName(n))) {
       const ref = await this.refFor(name);
       if (!ref) return undefined;
       if (!out.some((r) => refKey(r) === refKey(ref))) out.push(ref);

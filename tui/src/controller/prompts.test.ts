@@ -430,6 +430,26 @@ describe("w and W", () => {
     expect(t.byTitle("X")?.waiting?.others).toHaveLength(2);
   });
 
+  it("a name with a comma ('Speaks, Seth', as Data Center writes them) stays one person (review)", async () => {
+    const fd = dated([item("X")]);
+    const seth = fd.daemon.putPerson({ displayName: "Speaks, Seth", username: "sspeaks", emails: ["seth@example.com"] });
+    const t = await setup(fd, { now: clock });
+    await vi.waitFor(() => expect(t.store.people.get(seth.id)).toBeDefined());
+    // tab completes past the comma, and a second name after it.
+    await t.c.press("wSpeaks, S<tab>");
+    expect((await prompt(t)).line.text).toBe("Speaks, Seth ");
+    await t.c.press(", the vendor ^fri<enter>");
+    const w = t.byTitle("X")?.waiting;
+    expect(w?.on?.ref).toEqual({ case: "personId", value: seth.id });
+    expect(w?.others.map((o) => o.ref)).toEqual([{ case: "freeText", value: "the vendor" }]);
+    // The prefill saved again changes nothing: same people, same since.
+    await t.c.press("w");
+    expect((await prompt(t)).line.text).toBe("Speaks, Seth, the vendor ^2026-10-30");
+    await t.c.press("<enter>");
+    expect(t.byTitle("X")?.waiting?.others).toHaveLength(1);
+    expect(t.byTitle("X")?.waiting?.since).toMatchObject(date(26));
+  });
+
   it("tab with no one here asks Jira's directory, and enter adds the person found", async () => {
     const fd = dated([item("X")]);
     fd.daemon.putDirectoryUser({ accountId: "JIRAUSER3", displayName: "Jordan Lee", username: "jlee", email: "jordan.lee@example.com" });

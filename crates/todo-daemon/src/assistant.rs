@@ -348,6 +348,7 @@ async fn items(
         let people = resolve(
             &refine::proposed_people(&answer.json),
             &known,
+            &item,
             names,
             &mut directory,
             !answers.is_empty(),
@@ -381,19 +382,29 @@ async fn items(
 async fn resolve(
     proposed: &[String],
     known: &[todo_core::Person],
+    item: &todo_core::Item,
     mut names: HashMap<PersonId, String>,
     directory: &mut crate::directory::Directory<'_>,
     answered: bool,
 ) -> refine::People {
     use crate::directory::Who;
     let mut out = refine::People::default();
+    // The People the Item waits on already: a name one of them answers to
+    // (by the tiers ~name uses, so "Dana" is Dana Example) is them, before
+    // anyone else of that name.
+    let own: Vec<todo_core::Person> = known
+        .iter()
+        .filter(|p| {
+            item.overlay
+                .waiting
+                .as_ref()
+                .is_some_and(|w| w.names(&PersonRef::Person(p.id)))
+        })
+        .cloned()
+        .collect();
     for name in proposed {
-        // A name the Item already holds as a Person is that Person.
-        if let Some((id, _)) = names
-            .iter()
-            .find(|(_, n)| n.to_lowercase() == name.to_lowercase())
-        {
-            out.refs.insert(name.clone(), PersonRef::Person(*id));
+        if let Some(id) = crate::directory::known(name, &own) {
+            out.refs.insert(name.clone(), PersonRef::Person(id));
             continue;
         }
         if let Some(id) = crate::directory::known(name, known) {

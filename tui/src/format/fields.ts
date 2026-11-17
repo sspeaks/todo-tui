@@ -66,20 +66,48 @@ export const waitingPrefix = (text: string): string => {
   return at < 0 ? text : text.slice(0, at);
 };
 
-/** `w`'s people: "Kaily, Jon Smith" is two, comma-separated; empty names dropped. */
-export const waitingNames = (person: string): string[] =>
-  person
-    .split(",")
-    .map((n) => n.trim())
-    .filter(Boolean);
+/**
+ * `w`'s people: "Kaily, Jon Smith" is two, comma-separated; empty names
+ * dropped. A name that holds a comma itself ("Speaks, Seth", as Data
+ * Center writes names) stays one when `isName` knows it whole: pieces are
+ * joined back, longest first.
+ */
+export function waitingNames(person: string, isName: (name: string) => boolean = () => false): string[] {
+  const pieces = person.split(",").map((n) => n.trim());
+  const out: string[] = [];
+  for (let i = 0; i < pieces.length; ) {
+    let end = i + 1;
+    for (let j = pieces.length; j > i + 1; j -= 1) {
+      if (isName(pieces.slice(i, j).join(", "))) {
+        end = j;
+        break;
+      }
+    }
+    const name = pieces.slice(i, end).join(", ");
+    if (name) out.push(name);
+    i = end;
+  }
+  return out;
+}
 
-/** Where the name being typed starts in `w`'s person part: after the last comma (and its space). */
+/**
+ * Where each name being typed could start in `w`'s person part, longest
+ * first: after each comma from the first (so "Speaks, Se" can be one name
+ * being typed), the last always.
+ */
+export function nameStarts(prefix: string): number[] {
+  const starts: number[] = [];
+  for (let at = prefix.indexOf(","); at >= 0; at = prefix.indexOf(",", at + 1)) {
+    let s = at + 1;
+    while (prefix[s] === " ") s += 1;
+    starts.push(s);
+  }
+  return [0, ...starts];
+}
+
+/** Where the name being typed starts: after the last comma (and its space). */
 export function lastNameStart(prefix: string): number {
-  const comma = prefix.lastIndexOf(",");
-  if (comma < 0) return 0;
-  let at = comma + 1;
-  while (prefix[at] === " ") at += 1;
-  return at;
+  return nameStarts(prefix).at(-1) ?? 0;
 }
 
 /** The longest prefix `names` share, compared without case. */

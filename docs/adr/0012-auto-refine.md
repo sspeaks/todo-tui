@@ -65,6 +65,24 @@ which the person answers once.**
     the Item's earlier Claude Suggestion still waiting, so auto, `space r` and a
     follow-up never stack up.
 
+### Addendum (2026-11-17): a meeting's people
+
+The first capture with auto refine on, "Meet with Kaily, Jon and Theo to discuss
+the approval flow", came back with a good title and the three people still in it:
+waiting-on held one person, refine proposed it as text only, and `M`'s meeting form
+invited no one.
+
+- **Waiting on several people.** `Waiting.on` stays the first; `Waiting.others`
+  holds the rest (additive, `api_minor` 30). Every `~` adds one; `w` takes them
+  comma-separated; a `waiting.on` filter matches any of them; `M` invites them all.
+- **Refine lists everyone** an Item waits on or meets with (`refine.v3`), each name
+  as written, and is shown the People already there by name.
+- **The daemon resolves each name**, as `~name` would among People and then in Jira's
+  directory: exactly one known Person; else exactly one directory user, added as a
+  Person (so "Kaily" is Kaily Collins, not Kailyn Lake); else, when several users
+  answer to it, a question on a first refine ("Which Jon: Jon Smith or Jon Ray?");
+  else the text. Jira offline or refusing leaves the text, silently.
+
 ## Alternatives considered
 
 - **Batching** (design 6.3: one call for every capture in the window). Five quick

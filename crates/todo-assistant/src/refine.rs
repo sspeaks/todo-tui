@@ -190,11 +190,15 @@ pub struct People {
 }
 
 impl People {
-    fn of(&self, name: &str) -> PersonRef {
+    fn resolved(&self, name: &str) -> Option<PersonRef> {
         self.refs
             .iter()
             .find(|(k, _)| k.to_lowercase() == name.to_lowercase())
             .map(|(_, r)| r.clone())
+    }
+
+    fn of(&self, name: &str) -> PersonRef {
+        self.resolved(name)
             .unwrap_or_else(|| PersonRef::FreeText(name.to_owned()))
     }
 }
@@ -252,13 +256,21 @@ pub fn proposal(
     let (rationale, patches) = patches(item, answer, today, labels_in_use, people, editable);
     let mut questions: Vec<String> = Vec::new();
     if !answered {
-        // The daemon's "Which Jon?" first: it holds a patch back.
+        // Claude's own first, then the daemon's "Which Jon: …?" in what room
+        // is left: one round, so a question cut is never asked. Claude's
+        // own "Which Jon?" gives way to the daemon's, which names who.
         let claude = answer["questions"].as_array().into_iter().flatten();
-        let asked = people
-            .questions
-            .iter()
-            .map(String::as_str)
-            .chain(claude.filter_map(Value::as_str));
+        let which = |q: &str| {
+            people.questions.iter().any(|d| {
+                d.split(':')
+                    .next()
+                    .is_some_and(|head| q.trim_end_matches('?').eq_ignore_ascii_case(head))
+            })
+        };
+        let asked = claude
+            .filter_map(Value::as_str)
+            .filter(|q| !which(q))
+            .chain(people.questions.iter().map(String::as_str));
         for q in asked.map(str::trim) {
             if !q.is_empty() && one_line(q) && !questions.iter().any(|x| x == q) {
                 questions.push(q.to_owned());
@@ -345,7 +357,12 @@ pub fn patches(
     // ref (a Person stays a Person, though Claude read a name).
     let current = item.overlay.waiting.as_ref();
     let proposed = proposed_people(answer);
+    // What the daemon resolved a name to comes first: text the Item holds
+    // that is now a Person becomes that Person.
     let kept = |name: &str| {
+        if let Some(PersonRef::Person(id)) = people.resolved(name) {
+            return Some(PersonRef::Person(id));
+        }
         current.and_then(|w| {
             w.people()
                 .find(|p| match p {
@@ -648,6 +665,49 @@ mod tests {
         assert_eq!(p.questions, ["Which Jon: Jon Smith or Jonathan Ray?"]);
         // An older answer's single name still reads.
         assert_eq!(proposed_people(&json!({"waiting_on": "Dana"})), ["Dana"]);
+    }
+
+    #[test]
+    fn text_the_daemon_resolved_becomes_the_person_and_claudes_questions_come_first() {
+        // Review: ~Kaily typed before Kaily was a Person stays text unless
+        // the resolution wins over the Item's own text.
+        let mut it = item("Meet with Kaily");
+        it.overlay.waiting = Waiting::of_people(
+            vec![PersonRef::FreeText("Kaily".into())],
+            String::new(),
+            date(2026, 11, 1),
+            None,
+        );
+        let kaily = todo_core::new_ulid();
+        let people = People {
+            refs: [("kaily".to_owned(), PersonRef::Person(kaily))].into(),
+            questions: vec![
+                "Which Jon: Jon Smith or Jon Ray?".into(),
+                "Which Sam: Sam A or Sam B?".into(),
+                "Which Alex: Alex A or Alex B?".into(),
+            ],
+            names: Default::default(),
+        };
+        let answer = json!({
+            "rationale": "",
+            "waiting_on": ["Kaily"],
+            "questions": ["Is it this Friday or next?", "Which Jon?"]
+        });
+        let p = proposal(&it, &answer, TODAY, &[], false, &people, |_| true);
+        let FieldValue::Waiting(w) = &p.patches[0].2 else {
+            panic!("{p:?}")
+        };
+        assert_eq!(w.on, PersonRef::Person(kaily));
+        assert_eq!(w.since, date(2026, 11, 1));
+        // Claude's own first; its "Which Jon?" gives way to the daemon's.
+        assert_eq!(
+            p.questions,
+            [
+                "Is it this Friday or next?",
+                "Which Jon: Jon Smith or Jon Ray?",
+                "Which Sam: Sam A or Sam B?"
+            ]
+        );
     }
 
     #[test]

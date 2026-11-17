@@ -478,7 +478,7 @@ export function registerTools(server: McpServer, clients: TodoClients, opts: Too
           .nullable()
           .optional()
           .describe(
-            'Who or what it waits on, or everyone a meeting is with: one, or a list (the first is "on"). Each "person:<person_id>" from todo_people for a known person, else free text; null or empty to stop waiting',
+            'Who or what it waits on, or everyone a meeting is with. A list replaces everyone (the first is "on"); one string replaces only the first, keeping the others. Each "person:<person_id>" from todo_people for a known person, else free text; null or empty to stop waiting',
           ),
         waiting_reason: z.string().optional(),
         follow_up: DATE.optional().describe("When to chase the waiting-on"),
@@ -523,9 +523,9 @@ export function registerTools(server: McpServer, clients: TodoClients, opts: Too
             // kept (or given); since restarts unless the people are the same.
             const [on, ...others] = args.waiting_on.map(refOf);
             const key = (r: { ref: { case: string; value: string } }) => `${r.ref.case}:${r.ref.value.trim().toLowerCase()}`;
-            const now = item.waiting ? [item.waiting.on, ...item.waiting.others].flatMap((r) => (r ? [key(r as never)] : [])) : [];
-            const next = args.waiting_on.map(refOf).map(key);
-            const same = now.length === next.length && next.every((k) => now.includes(k));
+            const now = new Set(item.waiting ? [item.waiting.on, ...item.waiting.others].flatMap((r) => (r ? [key(r as never)] : [])) : []);
+            const next = new Set(args.waiting_on.map(refOf).map(key));
+            const same = now.size === next.size && [...next].every((k) => now.has(k));
             const followUp = args.follow_up === undefined ? item.waiting?.followUpOn : await date(args.follow_up);
             set("waiting", {
               on,

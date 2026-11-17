@@ -883,14 +883,20 @@ fn set_field(item: &mut Item, field: ItemField, value: &FieldValue) -> Result<()
                 return Err(MutationError::ParentUnset(field));
             };
             match (field, value) {
-                // The first person only; the others stay, but for one now
-                // the same as the first.
+                // The first person only; the others stay. One of them made
+                // the first swaps places with it, so no one is lost and the
+                // change is the first's alone: undo, which sets the old
+                // first back, swaps them back.
                 (F::WaitingOn, V::Person(on)) => {
-                    waiting.on = waiting_on(on)?;
-                    let first = waiting.on.clone();
-                    waiting
+                    let on = waiting_on(on)?;
+                    if let Some(at) = waiting
                         .others
-                        .retain(|p| !crate::item::same_person(p, &first));
+                        .iter()
+                        .position(|p| crate::item::same_person(p, &on))
+                    {
+                        waiting.others[at] = waiting.on.clone();
+                    }
+                    waiting.on = on;
                 }
                 (F::WaitingOn, V::Cleared) => return Err(invalid("clear waiting instead")),
                 (F::WaitingReason, V::String(reason)) => waiting.reason.clone_from(reason),
@@ -1690,17 +1696,31 @@ mod tests {
                 ..
             })
         ));
-        // waiting.on replaces the first only; one of the others becoming
-        // the first is not kept twice.
-        let applied = set(
+        // waiting.on replaces the first only; one of the others made the
+        // first swaps places with it (review: else undo lost them).
+        let swapped = set(
             &applied.item,
             F::WaitingOn,
             V::Person(PersonRef::Person(id(2))),
         )
         .unwrap();
-        let w = applied.item.overlay.waiting.unwrap();
+        let w = swapped.item.overlay.waiting.clone().unwrap();
         assert_eq!(w.on, PersonRef::Person(id(2)));
-        assert_eq!(w.others, [PersonRef::FreeText("Lee".into())]);
+        assert_eq!(
+            w.others,
+            [
+                PersonRef::FreeText("Dana".into()),
+                PersonRef::FreeText("Lee".into())
+            ]
+        );
+        // Setting the old first back is the old waiting again.
+        let back = set(
+            &swapped.item,
+            F::WaitingOn,
+            V::Person(PersonRef::FreeText("Dana".into())),
+        )
+        .unwrap();
+        assert_eq!(back.item.overlay.waiting, applied.item.overlay.waiting);
     }
 
     #[test]

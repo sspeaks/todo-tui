@@ -160,7 +160,7 @@ the inner quotes.
 | `+1` … `+5` | Priority, 1 = highest | `+2` |
 | `^<date>` | Due date (forms below) | `^fri`, `^tom`, `^+3d`, `^eow`, `^nov2`, `^2026-11-02` |
 | `#<label>` | Label; repeat for more | `#home #errand` |
-| `~<person>` | Waiting on someone | `~dana`, `~"the vendor"` |
+| `~<person>` | Waiting on someone; each `~` adds one (a meeting's people) | `~dana`, `~"the vendor"`, `~kaily ~jon ~theo` |
 | `>next`, `>someday` | Status instead of the default `inbox` | `>someday` |
 | `%low`, `%med`, `%high` | Energy: how much focus it takes, so `energy:low` finds what you can still do tired | `%low` |
 | `@<rule>` | Repeats ([Recurring items](#recurring-items)) | `@daily`, `@mon,thu`, `@15th`, `@2w` |
@@ -344,7 +344,7 @@ key hints) and a message line for prompts and results.
 | `p` then `1`–`5`, `p0` | Set the priority; clear it |
 | `e` then `l` `m` `h`, `e0` | Set the energy (low, medium, high: `▁ ▄ █` after the priority); clear it |
 | `^`, `D` | Set the due date; defer until a date |
-| `w`, `W` | Set who you are waiting on (and when to follow up); clear it |
+| `w`, `W` | Set who you are waiting on, one or several (`Kaily, Jon Smith ^fri`), and when to follow up; clear it |
 | `s` | Set the status: `i` inbox, `n` next, `p` in progress, `s` someday, `d` done, `c` cancelled |
 | `x`, `X` | Mark done; mark cancelled |
 | `t` | Edit the labels |
@@ -568,8 +568,9 @@ N48:
 
 `M` (or `:meet`) opens Microsoft Teams' new-meeting form, filled in from the item:
 the title as the subject (edit it in the prompt first), the description's first
-paragraph and Jira link as the content, and who it waits on as the attendee when
-that is an email address (`~dana@example.com`). With marks it is one meeting about
+paragraph and Jira link as the content, and everyone it waits on as the
+attendees: a person from Jira by their address, or text that is an email address
+(`~dana@example.com`). With marks it is one meeting about
 all of them. On macOS it opens the Teams app (`msteams:`), else the browser. You
 pick the time and send it in Teams; todo-tui creates nothing and needs no login. `[meetings] provider = "none"` turns it off.
 
@@ -735,6 +736,11 @@ its text gives. It only proposes; you tick what you want.
    Claude asks instead: its questions show under the item in `S`. `a`
    asks them one at a time below (an empty answer skips one), and Claude
    tries again with your answers, once.
+
+Claude puts the people an item names, a meeting's included, into its
+waiting-on: each becomes a known person, one found in Jira's directory, or
+stays as typed, and when Jira has two Jons it asks which. `M` then invites
+them all.
 
 With `auto_refine = "auto"`, each item you capture (in the TUI, with
 `todo add`, or on the phone; not through Claude Code) is refined by itself
