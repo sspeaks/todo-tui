@@ -50,6 +50,7 @@ const MIGRATIONS: &[Migration] = &[
     },
     plain(include_str!("../migrations/0012_people.sql")),
     plain(include_str!("../migrations/0013_auto_refine.sql")),
+    plain(include_str!("../migrations/0014_waiting_others.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

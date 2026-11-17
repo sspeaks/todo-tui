@@ -357,11 +357,20 @@ impl FakeJira {
     /// matches the start of a name, display name word or email address, as
     /// Data Center does, inactive users too; `GET /user?key=` one by key.
     pub fn serve_users(&self) {
-        self.route("/rest/api/2/user/search", |seen| {
+        self.serve_users_from(&USERS);
+    }
+
+    /// Serves the user directory with `users`, as [`FakeJira::serve_users`]
+    /// does [`USERS`]: `(key, name, displayName, email, active)`.
+    pub fn serve_users_from(
+        &self,
+        users: &'static [(&'static str, &'static str, &'static str, &'static str, bool)],
+    ) {
+        self.route("/rest/api/2/user/search", move |seen| {
             let q = query_param(seen, "username")
                 .unwrap_or_default()
                 .to_lowercase();
-            let found: Vec<Value> = USERS
+            let found: Vec<Value> = users
                 .iter()
                 .filter(|u| {
                     !q.is_empty()
@@ -373,9 +382,9 @@ impl FakeJira {
                 .collect();
             (200, Value::Array(found), vec![])
         });
-        self.route("/rest/api/2/user", |seen| {
+        self.route("/rest/api/2/user", move |seen| {
             let key = query_param(seen, "key").unwrap_or_default();
-            match USERS.iter().find(|u| u.0 == key) {
+            match users.iter().find(|u| u.0 == key) {
                 Some(u) => (200, user_json(u), vec![]),
                 None => (
                     404,

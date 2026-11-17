@@ -124,10 +124,15 @@ message Item {
 }
 
 message Waiting {
+  // The first person it waits on (or will meet with).
   PersonRef on = 1;
   string reason = 2;
   google.type.Date since = 3;
   google.type.Date follow_up_on = 4;
+  // Everyone else, in order (M15 follow-up): a meeting waits on several.
+  // None twice, and none the same as on. waiting.on filters match any of
+  // them.
+  repeated PersonRef others = 5;
 }
 
 message Archived {

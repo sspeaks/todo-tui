@@ -1047,7 +1047,13 @@ fn predicate_matches(item: &Item, p: &Predicate<ResolvedOperand>, today: Date) -
             ResolvedOperand::Text(_) => None,
         })
     };
-    let equals = |v: &FieldValue| values().any(|x| x == v);
+    // waiting.on is everyone it waits on: any of them is the one asked for.
+    let equals = |v: &FieldValue| match (p.target, &item.overlay.waiting) {
+        (ItemField::WaitingOn, Some(w)) => {
+            values().any(|x| matches!(x, FieldValue::Person(who) if w.names(who)))
+        }
+        _ => values().any(|x| x == v),
+    };
     let members: &[String] = match &value {
         Some(FieldValue::StringSet(set)) => set,
         _ => &[],
@@ -1305,6 +1311,7 @@ mod tests {
                 reason: "quote".into(),
                 since: date(2026, 10, 20),
                 follow_up_on: Some(date(2026, 10, 27)),
+                others: Vec::new(),
             });
             overlay.defer_until = Some(date(2026, 11, 1));
             overlay.focus_week = Some("2026-W43".into());
@@ -2257,6 +2264,7 @@ mod tests {
             reason: reason.into(),
             since: date(2026, 10, 20),
             follow_up_on: None,
+            others: Vec::new(),
         };
         let items = [
             item(1),

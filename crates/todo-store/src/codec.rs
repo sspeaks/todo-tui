@@ -271,7 +271,7 @@ pub(crate) const ITEM_COLUMNS: &str = "\
     labels, components, fix_versions, due_date, parent_id, sprint, story_points, \
     original_estimate, remaining_estimate, resolution, remote_created_at, remote_updated_at, \
     todo_refinement, waiting_on_person_id, waiting_on_text, waiting_reason, waiting_since, \
-    waiting_follow_up_on, defer_until, private_notes, focus_week, local_priority_override, \
+    waiting_follow_up_on, waiting_others, defer_until, private_notes, focus_week, local_priority_override, \
     archived_at, archived_reason, recurrence_series_id, recurrence_occurrence_date, \
     recurrence_rule, energy, \
     remote_extras, is_mine, pending_fields, has_conflict, has_push_failure, has_suggestion, \
@@ -363,12 +363,15 @@ pub(crate) fn item_from_row(row: &Row<'_>, today: Option<Date>) -> Result<Item> 
     let waiting_reason: Option<String> = col!();
     let waiting_since = opt_date_from_sql(col!())?;
     let waiting_follow_up_on = opt_date_from_sql(col!())?;
+    let waiting_others: Vec<PersonRef> =
+        serde_json::from_str(&row.get::<_, String>(next())?).map_err(corrupt)?;
     let waiting = match (waiting_on, waiting_since) {
         (Some(on), Some(since)) => Some(Waiting {
             on,
             reason: waiting_reason.unwrap_or_default(),
             since,
             follow_up_on: waiting_follow_up_on,
+            others: waiting_others,
         }),
         _ => None,
     };
@@ -562,6 +565,7 @@ fn with_item_params<T>(
         ":waiting_reason": ov.waiting.as_ref().map(|w| &w.reason),
         ":waiting_since": ov.waiting.as_ref().map(|w| date_to_sql(w.since)),
         ":waiting_follow_up_on": ov.waiting.as_ref().and_then(|w| w.follow_up_on).map(date_to_sql),
+        ":waiting_others": serde_json::to_string(ov.waiting.as_ref().map_or(&[][..], |w| &w.others[..])).map_err(corrupt)?,
         ":defer_until": ov.defer_until.map(date_to_sql),
         ":private_notes": ov.private_notes,
         ":focus_week": ov.focus_week,

@@ -6,6 +6,7 @@
 //! the Items, builds the context, asks Claude, keeps what is valid, and
 //! leaves a `refine` Suggestion per Item, which replaces any older one.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp, Zoned};
 use sha2::{Digest as _, Sha256};
 use todo_assistant::{Answer, ClaudeCode, Provider, ProviderError, Task, refine};
-use todo_core::{CreatedVia, ItemField, ItemId};
+use todo_core::{CreatedVia, ItemField, ItemId, PersonId, PersonRef};
 use todo_store::Store;
 use todo_store::assistant::{AutoRefine, Job, JobEnd, JobState, Next, Refined, Trigger};
 use tokio::sync::Notify;
@@ -280,6 +281,9 @@ async fn items(
         .iter()
         .map(|a| (a.question.clone(), a.answer.clone()))
         .collect();
+    // The tracker's directory, asked only for a name no Person has.
+    let mut directory =
+        crate::directory::Directory::new(store, config.current().instances.first().cloned());
     for item_id in &job.item_ids {
         let Some(assistant) = config.current().assistant.clone() else {
             return Err(String::from("the assistant was turned off ([assistant] provider)").into());
@@ -301,6 +305,14 @@ async fn items(
             .refine_context(item.clone(), CANDIDATES)
             .await
             .map_err(|e| format!("reading the context failed: {e}"))?;
+        let (known, _) = store
+            .list_people()
+            .await
+            .map_err(|e| format!("reading the people failed: {e}"))?;
+        let names: HashMap<PersonId, String> = known
+            .iter()
+            .map(|p| (p.id, p.display_name.clone()))
+            .collect();
         let ctx = refine::Context {
             today: Some(today),
             labels_in_use: found.labels.clone(),
@@ -308,6 +320,7 @@ async fn items(
             candidates: found.candidates,
             include_private_notes: assistant.include_private_notes,
             answers: answers.clone(),
+            names: names.clone(),
         };
         let task = refine::task(&item, &ctx);
         let hash = input_hash(&assistant.model, &task);
@@ -332,12 +345,21 @@ async fn items(
         end.cached_tokens += u.cached_tokens;
         end.cost_usd += u.cost_usd;
         end.duration_ms += u.duration_ms;
+        let people = resolve(
+            &refine::proposed_people(&answer.json),
+            &known,
+            names,
+            &mut directory,
+            !answers.is_empty(),
+        )
+        .await;
         let p = refine::proposal(
             &item,
             &answer.json,
             today,
             &found.labels,
             !answers.is_empty(),
+            &people,
             |f| editable(store, &item, f),
         );
         refined.push(Refined {
@@ -349,6 +371,67 @@ async fn items(
         });
     }
     Ok(())
+}
+
+/// Who the names Claude proposed are (M15 follow-up): exactly one known
+/// Person; else, in the tracker's directory, exactly one user (now a
+/// Person); else the name as text. A name the directory finds several users
+/// for asks which, on a first refine ("Which Jon: Jon Smith or Jonathan
+/// Ray?"); a follow-up keeps it as text, as one round asks nothing more.
+async fn resolve(
+    proposed: &[String],
+    known: &[todo_core::Person],
+    mut names: HashMap<PersonId, String>,
+    directory: &mut crate::directory::Directory<'_>,
+    answered: bool,
+) -> refine::People {
+    use crate::directory::Who;
+    let mut out = refine::People::default();
+    for name in proposed {
+        // A name the Item already holds as a Person is that Person.
+        if let Some((id, _)) = names
+            .iter()
+            .find(|(_, n)| n.to_lowercase() == name.to_lowercase())
+        {
+            out.refs.insert(name.clone(), PersonRef::Person(*id));
+            continue;
+        }
+        if let Some(id) = crate::directory::known(name, known) {
+            out.refs.insert(name.clone(), PersonRef::Person(id));
+            continue;
+        }
+        // Several known People: text, as ~name would keep it.
+        if todo_core::person::count_matches(name, known) > 1 {
+            continue;
+        }
+        match directory.who(name).await {
+            Who::One(person) => {
+                names.insert(person.id, person.display_name.clone());
+                out.refs.insert(name.clone(), PersonRef::Person(person.id));
+            }
+            Who::Several(users) if !answered => {
+                let shown: Vec<&str> = users
+                    .iter()
+                    .take(3)
+                    .map(|u| u.display_name.as_str())
+                    .collect();
+                let more = if users.len() > 3 {
+                    " or someone else"
+                } else {
+                    ""
+                };
+                let list = match shown.as_slice() {
+                    [one] => (*one).to_owned(),
+                    [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+                    [] => continue,
+                };
+                out.questions.push(format!("Which {name}: {list}{more}?"));
+            }
+            Who::Several(_) | Who::Unknown => {}
+        }
+    }
+    out.names = names;
+    out
 }
 
 /// Who the job is for now: a person's refine may have taken a capture's

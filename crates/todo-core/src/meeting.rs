@@ -23,8 +23,9 @@ const MAX_CONTENT: usize = 2000;
 /// The meeting about `items` (at least one), in order: the subject is the
 /// first title plus "+ N more" (unless `subject` overrides it), the content
 /// each Item's first description paragraph and Jira link, the attendees
-/// each `waiting.on`, assignee and reporter: a Person's current address
-/// (the first of `emails`), or free text that is one address.
+/// everyone each waits on, then its assignee and reporter: a Person's
+/// current address (the first of `emails`), or free text that is one
+/// address.
 pub fn meeting(
     items: &[Item],
     subject: Option<&str>,
@@ -73,12 +74,14 @@ pub fn meeting(
     }
     let mut attendees: Vec<String> = Vec::new();
     for item in items {
-        let people = [
-            item.overlay.waiting.as_ref().map(|w| &w.on),
-            item.core.assignee.as_ref(),
-            item.core.reporter.as_ref(),
-        ];
-        for who in people.into_iter().flatten() {
+        let people = item
+            .overlay
+            .waiting
+            .iter()
+            .flat_map(|w| w.people())
+            .chain(item.core.assignee.as_ref())
+            .chain(item.core.reporter.as_ref());
+        for who in people {
             let addresses = match who {
                 PersonRef::FreeText(on) => vec![on.clone()],
                 // The current one: an old address the tracker no longer
@@ -195,6 +198,7 @@ mod tests {
             reason: String::new(),
             since: date(2026, 11, 3),
             follow_up_on: None,
+            others: Vec::new(),
         });
     }
 
@@ -274,6 +278,7 @@ mod tests {
             reason: String::new(),
             since: date(2026, 11, 13),
             follow_up_on: None,
+            others: Vec::new(),
         });
         a.core.assignee = Some(PersonRef::Person(sam));
         a.core.reporter = Some(PersonRef::Person(dana));
@@ -282,6 +287,41 @@ mod tests {
         b.core.assignee = Some(PersonRef::Person(dana));
         let m = meeting(&[a, b], None, &emails);
         assert_eq!(m.attendees, ["dana@example.com", "lee@example.com"]);
+    }
+
+    #[test]
+    fn a_meeting_invites_everyone_it_waits_on() {
+        // M15 follow-up: "Meet with Kaily, Jon and Theo".
+        let (kaily, theo) = (crate::new_ulid(), crate::new_ulid());
+        let emails = |id: PersonId| -> Vec<String> {
+            if id == kaily {
+                vec!["kcollins3@blueorigin.com".into()]
+            } else if id == theo {
+                vec!["tkoumarian@blueorigin.com".into()]
+            } else {
+                vec![]
+            }
+        };
+        let mut a = item("Meet with Kaily, Jon and Theo");
+        a.overlay.waiting = Waiting::of_people(
+            vec![
+                PersonRef::Person(kaily),
+                PersonRef::FreeText("jon@example.com".into()),
+                PersonRef::Person(theo),
+            ],
+            String::new(),
+            date(2026, 11, 17),
+            None,
+        );
+        let m = meeting(&[a], None, &emails);
+        assert_eq!(
+            m.attendees,
+            [
+                "kcollins3@blueorigin.com",
+                "jon@example.com",
+                "tkoumarian@blueorigin.com"
+            ]
+        );
     }
 
     #[test]

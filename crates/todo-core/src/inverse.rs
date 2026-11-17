@@ -676,6 +676,7 @@ mod tests {
             reason: "quote".into(),
             since: date(2026, 10, 20),
             follow_up_on: None,
+            others: Vec::new(),
         };
         let ops = [
             MutationOp::Update(vec![

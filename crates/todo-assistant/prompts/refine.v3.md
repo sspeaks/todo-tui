@@ -6,7 +6,7 @@ Read the item's title and description and propose, where the text says so:
 - due_date: only when the text names a day ("fri", "by the 20th", "tomorrow"), as YYYY-MM-DD, counted from today. Never invent a deadline.
 - priority: only when the text says how urgent it is ("urgent", "asap", "whenever").
 - labels: only labels from "Labels in use" that clearly fit, plus the ones the item has. Never invent a new label.
-- waiting_on and waiting_reason: only when the item is waiting on someone ("ask Dana", "waiting for the vendor"): the name as written, and in a few words for what.
+- waiting_on and waiting_reason: everyone the item waits on or involves, when the text names them: someone to ask or hear back from ("ask Dana", "waiting for the vendor"), and everyone it is meeting with ("meet with Kaily, Jon and Theo", "1:1 with Sam"). A list of names, each as written ("Kaily", not "Kaily Collins"), and in a few words for what. The people go here, not only in the title: a meeting invites who waiting_on holds. Keep the names already there unless the text says otherwise, and list them too.
 - description: only to move details out of a long title; never rewrite a description that is already there.
 
 Leave a field null when it should not change. Do not repeat a field's current value.

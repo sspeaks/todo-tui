@@ -356,19 +356,37 @@ fn parsed_fields(draft: &CaptureDraft) -> Vec<String> {
         fields.push(format!("^{:04}-{:02}-{:02}", d.year, d.month, d.day));
     }
     fields.extend(draft.labels.iter().map(|label| format!("#{label}")));
-    // A person by name (design 3.5), as the draft names them.
-    let person = draft.waiting_person.as_ref().map(|p| &p.display_name);
-    let waiting = match draft.waiting_on.as_ref().and_then(|p| p.r#ref.as_ref()) {
-        Some(person_ref::Ref::FreeText(name)) => Some(name),
-        Some(person_ref::Ref::PersonId(id)) => Some(person.unwrap_or(id)),
-        None => None,
-    };
-    match waiting {
-        Some(name) if name.contains(char::is_whitespace) => {
-            fields.push(format!("~\"{name}\""));
+    // Each person by name (design 3.5), as the draft names them; an older
+    // daemon's draft names only the first.
+    let mut people: Vec<(Option<&person_ref::Ref>, Option<&String>)> = draft
+        .waiting_people
+        .iter()
+        .map(|w| {
+            (
+                w.on.as_ref().and_then(|p| p.r#ref.as_ref()),
+                w.person.as_ref().map(|p| &p.display_name),
+            )
+        })
+        .collect();
+    if people.is_empty() {
+        people.push((
+            draft.waiting_on.as_ref().and_then(|p| p.r#ref.as_ref()),
+            draft.waiting_person.as_ref().map(|p| &p.display_name),
+        ));
+    }
+    for (on, person) in people {
+        let waiting = match on {
+            Some(person_ref::Ref::FreeText(name)) => Some(name),
+            Some(person_ref::Ref::PersonId(id)) => Some(person.unwrap_or(id)),
+            None => None,
+        };
+        match waiting {
+            Some(name) if name.contains(char::is_whitespace) => {
+                fields.push(format!("~\"{name}\""));
+            }
+            Some(name) => fields.push(format!("~{name}")),
+            None => {}
         }
-        Some(name) => fields.push(format!("~{name}")),
-        None => {}
     }
     match draft.status() {
         ItemStatus::Next => fields.push(">next".to_owned()),

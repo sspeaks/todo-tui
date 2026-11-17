@@ -1005,6 +1005,7 @@ mod tests {
             reason: "hose".into(),
             since: date(2026, 10, 1),
             follow_up_on: None,
+            others: Vec::new(),
         });
         overlay.defer_until = Some(date(2026, 10, 18));
         overlay.private_notes = "notes".into();

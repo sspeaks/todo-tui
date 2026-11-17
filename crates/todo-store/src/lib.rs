@@ -1677,10 +1677,11 @@ fn capture_tx(tx: &mut WriteTx<'_>, input: CaptureInput) -> Result<(Item, Mutati
     let mut draft = input.draft;
     // `~name` naming one person is that person (design 2.3), against the
     // people of this transaction.
-    if matches!(
-        draft.waiting.as_ref().map(|w| &w.on),
-        Some(PersonRef::FreeText(_))
-    ) {
+    if draft
+        .waiting
+        .as_ref()
+        .is_some_and(|w| w.people().any(|p| matches!(p, PersonRef::FreeText(_))))
+    {
         todo_core::resolve_waiting(&mut draft, &people::load_all(conn)?);
     }
     let invalid = |error| StoreError::Mutation { index: 0, error };
@@ -1690,10 +1691,12 @@ fn capture_tx(tx: &mut WriteTx<'_>, input: CaptureInput) -> Result<(Item, Mutati
             reason: "must not be empty".to_owned(),
         }));
     }
-    if let Some(PersonRef::Person(id)) = draft.waiting.as_ref().map(|w| &w.on)
-        && !people::exists(conn, *id)?
-    {
-        return Err(invalid(no_such_person(ItemField::WaitingOn)));
+    for who in draft.waiting.iter().flat_map(|w| w.people()) {
+        if let PersonRef::Person(id) = who
+            && !people::exists(conn, *id)?
+        {
+            return Err(invalid(no_such_person(ItemField::WaitingOn)));
+        }
     }
     if let Some(parent) = input.parent_id
         && let Some(reason) = Batch::default().unusable_parent(conn, parent)?
@@ -2233,12 +2236,18 @@ impl Batch {
                 FieldValue::Person(PersonRef::Person(p)) => {
                     (!people::exists(conn, *p)?).then(|| no_such_person(change.field))
                 }
-                FieldValue::Waiting(w) => match &w.on {
-                    PersonRef::Person(p) if !people::exists(conn, *p)? => {
-                        Some(no_such_person(ItemField::WaitingOn))
+                FieldValue::Waiting(w) => {
+                    let mut unknown = None;
+                    for who in w.people() {
+                        if let PersonRef::Person(p) = who
+                            && !people::exists(conn, *p)?
+                        {
+                            unknown = Some(no_such_person(ItemField::WaitingOn));
+                            break;
+                        }
                     }
-                    _ => None,
-                },
+                    unknown
+                }
                 _ => None,
             };
             if error.is_some() {

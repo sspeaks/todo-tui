@@ -254,6 +254,18 @@ message CaptureDraft {
   // How many people the ~ text named when it was two or more, so it was
   // kept as free text; else 0.
   uint32 waiting_matches = 13;
+  // Each ~ person in text order, the first being waiting_on's (M15
+  // follow-up): what it is stored as, and who or how many it named.
+  repeated WaitingPerson waiting_people = 14;
+}
+
+// One ~ person of a capture: waiting_person and waiting_matches, per person.
+message WaitingPerson {
+  PersonRef on = 1;
+  // When the ~ text named exactly one known person.
+  Person person = 2;
+  // How many people it named when two or more, so it was kept as text.
+  uint32 matches = 3;
 }
 
 message CaptureToken {

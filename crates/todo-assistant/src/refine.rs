@@ -11,10 +11,10 @@ use crate::provider::Task;
 
 /// The prompt's version, bumped with any change to [`SYSTEM`] (design 6.4);
 /// part of what skip-if-unchanged compares.
-pub const PROMPT_VERSION: &str = "refine.v2";
+pub const PROMPT_VERSION: &str = "refine.v3";
 
 /// What Claude is told it is doing (design 6.4: the stable part first).
-pub const SYSTEM: &str = include_str!("../prompts/refine.v2.md");
+pub const SYSTEM: &str = include_str!("../prompts/refine.v3.md");
 
 /// Questions one refine may ask (M15).
 pub const MAX_QUESTIONS: usize = 3;
@@ -33,7 +33,11 @@ pub fn schema() -> Value {
             "priority": {"type": ["string", "null"], "enum": ["none", "lowest", "low", "medium", "high", "highest", null]},
             "due_date": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
             "labels": {"type": ["array", "null"], "items": {"type": "string"}},
-            "waiting_on": {"type": ["string", "null"], "description": "Who the item waits on, as a name"},
+            "waiting_on": {
+                "type": ["array", "null"],
+                "items": {"type": "string"},
+                "description": "Everyone the item waits on or will meet with, each as a name as written"
+            },
             "waiting_reason": {"type": ["string", "null"]},
             "questions": {
                 "type": ["array", "null"],
@@ -57,6 +61,20 @@ pub struct Context {
     /// A follow-up (M15): Claude's earlier questions and the person's
     /// answers. Claude asks nothing more then.
     pub answers: Vec<(String, String)>,
+    /// The display names of the People the Item waits on, by id: Claude
+    /// is shown names, never ids.
+    pub names: std::collections::HashMap<todo_core::PersonId, String>,
+}
+
+/// Each person as Claude reads them: a Person by display name, text as is.
+fn name_of(
+    p: &PersonRef,
+    names: &std::collections::HashMap<todo_core::PersonId, String>,
+) -> String {
+    match p {
+        PersonRef::FreeText(t) => t.clone(),
+        PersonRef::Person(id) => names.get(id).cloned().unwrap_or_else(|| id.to_string()),
+    }
 }
 
 /// The task for `item`: the system prompt and the context as one prompt
@@ -96,7 +114,7 @@ pub fn task(item: &Item, ctx: &Context) -> Task {
     }
     p.push_str("\nThe item to refine, as JSON:\n");
     p.push_str(
-        &serde_json::to_string_pretty(&item_json(item, ctx.include_private_notes))
+        &serde_json::to_string_pretty(&item_json(item, ctx.include_private_notes, &ctx.names))
             .unwrap_or_default(),
     );
     p.push('\n');
@@ -109,14 +127,22 @@ pub fn task(item: &Item, ctx: &Context) -> Task {
 
 /// The Item as Claude is shown it (design 6.10: no private notes unless the
 /// person allows them).
-fn item_json(item: &Item, private: bool) -> Value {
+fn item_json(
+    item: &Item,
+    private: bool,
+    names: &std::collections::HashMap<todo_core::PersonId, String>,
+) -> Value {
     let mut v = json!({
         "title": item.core.title,
         "description": item.core.description,
         "priority": priority_word(item.core.priority),
         "due_date": item.core.due_date.map(|d| d.to_string()),
         "labels": item.core.labels,
-        "waiting_on": item.overlay.waiting.as_ref().map(|w| person(&w.on)),
+        "waiting_on": item
+            .overlay
+            .waiting
+            .as_ref()
+            .map(|w| w.people().map(|p| name_of(p, names)).collect::<Vec<_>>()),
         "waiting_reason": item.overlay.waiting.as_ref().map(|w| w.reason.clone()),
     });
     if let Some(link) = &item.remote_link {
@@ -128,10 +154,48 @@ fn item_json(item: &Item, private: bool) -> Value {
     v
 }
 
-fn person(p: &PersonRef) -> String {
-    match p {
-        PersonRef::FreeText(t) => t.clone(),
-        PersonRef::Person(id) => id.to_string(),
+/// The names Claude proposes the Item waits on, trimmed, one line each,
+/// none twice (case aside), as written: what the daemon resolves to People
+/// before [`proposal`] (M15 follow-up). Empty when it proposes none.
+pub fn proposed_people(answer: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let names: Vec<&str> = match &answer["waiting_on"] {
+        Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+        // An older answer's single name.
+        Value::String(one) => vec![one.as_str()],
+        _ => Vec::new(),
+    };
+    for n in names.into_iter().map(str::trim) {
+        if !n.is_empty() && one_line(n) && !out.iter().any(|o| o.to_lowercase() == n.to_lowercase())
+        {
+            out.push(n.to_owned());
+        }
+    }
+    out.truncate(MAX_PEOPLE);
+    out
+}
+
+/// The most people one refine proposes.
+pub const MAX_PEOPLE: usize = 10;
+
+/// Who the names Claude proposed are (M15 follow-up), as the daemon found
+/// them: a name it resolved to a Person, else kept as text; and questions
+/// to add ("Which Jon: …?") for names the directory could not decide.
+#[derive(Debug, Clone, Default)]
+pub struct People {
+    pub refs: std::collections::HashMap<String, PersonRef>,
+    pub questions: Vec<String>,
+    /// The display names of the People resolved, for the rationale.
+    pub names: std::collections::HashMap<todo_core::PersonId, String>,
+}
+
+impl People {
+    fn of(&self, name: &str) -> PersonRef {
+        self.refs
+            .iter()
+            .find(|(k, _)| k.to_lowercase() == name.to_lowercase())
+            .map(|(_, r)| r.clone())
+            .unwrap_or_else(|| PersonRef::FreeText(name.to_owned()))
     }
 }
 
@@ -182,12 +246,20 @@ pub fn proposal(
     today: Date,
     labels_in_use: &[String],
     answered: bool,
+    people: &People,
     editable: impl Fn(ItemField) -> bool,
 ) -> Proposal {
-    let (rationale, patches) = patches(item, answer, today, labels_in_use, editable);
+    let (rationale, patches) = patches(item, answer, today, labels_in_use, people, editable);
     let mut questions: Vec<String> = Vec::new();
-    if !answered && let Some(list) = answer["questions"].as_array() {
-        for q in list.iter().filter_map(Value::as_str).map(str::trim) {
+    if !answered {
+        // The daemon's "Which Jon?" first: it holds a patch back.
+        let claude = answer["questions"].as_array().into_iter().flatten();
+        let asked = people
+            .questions
+            .iter()
+            .map(String::as_str)
+            .chain(claude.filter_map(Value::as_str));
+        for q in asked.map(str::trim) {
             if !q.is_empty() && one_line(q) && !questions.iter().any(|x| x == q) {
                 questions.push(q.to_owned());
             }
@@ -214,6 +286,7 @@ pub fn patches(
     answer: &Value,
     today: Date,
     labels_in_use: &[String],
+    people: &People,
     editable: impl Fn(ItemField) -> bool,
 ) -> (String, Vec<(ItemField, FieldValue, FieldValue)>) {
     let rationale = answer["rationale"].as_str().unwrap_or_default().trim();
@@ -267,35 +340,49 @@ pub fn patches(
             add(ItemField::Labels, FieldValue::StringSet(set));
         }
     }
-    // waiting_on and waiting_reason each null for "as it is".
+    // waiting_on and waiting_reason each null for "as it is". The people
+    // as the daemon resolved them; one the Item waits on already keeps its
+    // ref (a Person stays a Person, though Claude read a name).
     let current = item.overlay.waiting.as_ref();
-    let on = text("waiting_on")
-        .map(str::to_owned)
-        .or_else(|| current.map(|w| person(&w.on)));
+    let proposed = proposed_people(answer);
+    let kept = |name: &str| {
+        current.and_then(|w| {
+            w.people()
+                .find(|p| match p {
+                    PersonRef::FreeText(t) => t.to_lowercase() == name.to_lowercase(),
+                    PersonRef::Person(id) => people
+                        .names
+                        .get(id)
+                        .is_some_and(|n| n.to_lowercase() == name.to_lowercase()),
+                })
+                .cloned()
+        })
+    };
+    let who: Vec<PersonRef> = if proposed.is_empty() {
+        current
+            .map(|w| w.people().cloned().collect())
+            .unwrap_or_default()
+    } else {
+        proposed
+            .iter()
+            .map(|n| kept(n).unwrap_or_else(|| people.of(n)))
+            .collect()
+    };
     let reason = text("waiting_reason")
         .map(str::to_owned)
         .or_else(|| current.map(|w| w.reason.clone()))
         .unwrap_or_default();
-    if (text("waiting_on").is_some() || text("waiting_reason").is_some())
-        && let Some(on) = on
-        && one_line(&on)
+    if (!proposed.is_empty() || text("waiting_reason").is_some())
         && one_line(&reason)
-        && !current.is_some_and(|w| person(&w.on) == on && w.reason == reason)
+        && let Some(next) = Waiting::of_people(
+            who,
+            reason,
+            current.map_or(today, |w| w.since),
+            current.and_then(|w| w.follow_up_on),
+        )
+        && !current.is_some_and(|w| w.same_people(&next) && w.reason == next.reason)
     {
-        let on = match current {
-            // The same person keeps their ref (a Person, not text).
-            Some(w) if person(&w.on) == on => w.on.clone(),
-            _ => PersonRef::FreeText(on),
-        };
-        add(
-            ItemField::Waiting,
-            FieldValue::Waiting(Waiting {
-                on,
-                reason,
-                since: current.map_or(today, |w| w.since),
-                follow_up_on: current.and_then(|w| w.follow_up_on),
-            }),
-        );
+        add(ItemField::Waiting, FieldValue::Waiting(next));
     }
     (rationale, out)
 }
@@ -330,7 +417,7 @@ mod tests {
             "waiting_reason": "the login test fix"
         });
         let in_use = ["work".to_owned(), "testing".to_owned()];
-        let (why, p) = patches(&it, &answer, TODAY, &in_use, |_| true);
+        let (why, p) = patches(&it, &answer, TODAY, &in_use, &People::default(), |_| true);
         assert_eq!(why, "A follow-up with Dana, due Friday.");
         let fields: Vec<ItemField> = p.iter().map(|x| x.0).collect();
         assert_eq!(
@@ -374,7 +461,9 @@ mod tests {
             "waiting_on": "a\nb",
             "description": "longer text"
         });
-        let (_, p) = patches(&it, &answer, TODAY, &[], |f| f != ItemField::Description);
+        let (_, p) = patches(&it, &answer, TODAY, &[], &People::default(), |f| {
+            f != ItemField::Description
+        });
         assert!(p.is_empty(), "{p:?}");
     }
 
@@ -391,6 +480,7 @@ mod tests {
             reason: "the quote".into(),
             since: date(2026, 11, 1),
             follow_up_on: None,
+            others: Vec::new(),
         });
         let answer = json!({
             "rationale": "r",
@@ -401,9 +491,14 @@ mod tests {
             "waiting_on": "Dana Smith",
             "waiting_reason": null
         });
-        let (_, p) = patches(&it, &answer, TODAY, &["work".into(), "home".into()], |_| {
-            true
-        });
+        let (_, p) = patches(
+            &it,
+            &answer,
+            TODAY,
+            &["work".into(), "home".into()],
+            &People::default(),
+            |_| true,
+        );
         let fields: Vec<ItemField> = p.iter().map(|x| x.0).collect();
         assert_eq!(fields, [ItemField::Waiting]);
         let FieldValue::Waiting(w) = &p[0].2 else {
@@ -419,6 +514,7 @@ mod tests {
             &json!({"rationale": "", "waiting_reason": "the signed quote"}),
             TODAY,
             &[],
+            &People::default(),
             |_| true,
         );
         let FieldValue::Waiting(w) = &p[0].2 else {
@@ -435,6 +531,7 @@ mod tests {
             &json!({"rationale": "", "description": "details"}),
             TODAY,
             &[],
+            &People::default(),
             |_| true,
         );
         assert_eq!(p[0].2, FieldValue::Markdown("details".into()));
@@ -451,6 +548,7 @@ mod tests {
             candidates: vec![("PLAT-412".into(), "Auth test timeouts".into())],
             include_private_notes: false,
             answers: Vec::new(),
+            names: Default::default(),
         };
         let t = task(&it, &ctx);
         for want in [
@@ -494,12 +592,14 @@ mod tests {
             "rationale": "Too vague to say.",
             "questions": ["Which thing?", "  ", "Which thing?", "Who is\nDana?", "When?", "Why?", "How?"]
         });
-        let p = proposal(&it, &answer, TODAY, &[], false, |_| true);
+        let p = proposal(&it, &answer, TODAY, &[], false, &People::default(), |_| {
+            true
+        });
         assert_eq!(p.questions, ["Which thing?", "When?", "Why?"]);
         assert!(p.patches.is_empty());
         assert_eq!(p.rationale, "Too vague to say.");
         // A follow-up asks nothing more.
-        let p = proposal(&it, &answer, TODAY, &[], true, |_| true);
+        let p = proposal(&it, &answer, TODAY, &[], true, &People::default(), |_| true);
         assert!(p.questions.is_empty());
         // No questions, or not a list: none.
         let p = proposal(
@@ -508,8 +608,90 @@ mod tests {
             TODAY,
             &[],
             false,
+            &People::default(),
             |_| true,
         );
         assert!(p.questions.is_empty());
+    }
+
+    #[test]
+    fn a_meetings_people_go_in_waiting_on_as_the_daemon_resolved_them() {
+        // M15 follow-up: "Meet with Kaily, Jon and Theo".
+        let it = item("Meet with Kaily, Jon and Theo to discuss the approval flow");
+        let answer = json!({
+            "rationale": "A meeting with three people.",
+            "waiting_on": ["Kaily", "Jon", "Theo", "kaily"],
+            "waiting_reason": "the approval flow"
+        });
+        assert_eq!(proposed_people(&answer), ["Kaily", "Jon", "Theo"]);
+        let (kaily, theo) = (todo_core::new_ulid(), todo_core::new_ulid());
+        let people = People {
+            refs: [
+                ("Kaily".to_owned(), PersonRef::Person(kaily)),
+                ("Theo".to_owned(), PersonRef::Person(theo)),
+            ]
+            .into(),
+            questions: vec!["Which Jon: Jon Smith or Jonathan Ray?".into()],
+            names: Default::default(),
+        };
+        let p = proposal(&it, &answer, TODAY, &[], false, &people, |_| true);
+        let FieldValue::Waiting(w) = &p.patches[0].2 else {
+            panic!("{p:?}")
+        };
+        assert_eq!(w.on, PersonRef::Person(kaily));
+        assert_eq!(
+            w.others,
+            [PersonRef::FreeText("Jon".into()), PersonRef::Person(theo)]
+        );
+        assert_eq!(w.reason, "the approval flow");
+        // The daemon's question first.
+        assert_eq!(p.questions, ["Which Jon: Jon Smith or Jonathan Ray?"]);
+        // An older answer's single name still reads.
+        assert_eq!(proposed_people(&json!({"waiting_on": "Dana"})), ["Dana"]);
+    }
+
+    #[test]
+    fn claude_reads_people_by_name_and_the_same_people_propose_nothing() {
+        let dana = todo_core::new_ulid();
+        let mut it = item("ping dana and lee");
+        it.overlay.waiting = Waiting::of_people(
+            vec![PersonRef::Person(dana), PersonRef::FreeText("lee".into())],
+            String::new(),
+            date(2026, 11, 1),
+            None,
+        );
+        let names: std::collections::HashMap<_, _> = [(dana, "Dana Example".to_owned())].into();
+        let t = task(
+            &it,
+            &Context {
+                names: names.clone(),
+                ..Context::default()
+            },
+        );
+        assert!(t.prompt.contains("\"Dana Example\""), "{}", t.prompt);
+        assert!(!t.prompt.contains(&dana.to_string()));
+        // The same two, either order: no patch; the Person keeps its ref.
+        let people = People {
+            names,
+            ..People::default()
+        };
+        let same = json!({"rationale": "", "waiting_on": ["Lee", "Dana Example"]});
+        let p = proposal(&it, &same, TODAY, &[], false, &people, |_| true);
+        assert!(p.patches.is_empty(), "{:?}", p.patches);
+        // One more: both kept as they are, the newcomer added, since kept.
+        let more = json!({"rationale": "", "waiting_on": ["Dana Example", "lee", "Sam"]});
+        let p = proposal(&it, &more, TODAY, &[], false, &people, |_| true);
+        let FieldValue::Waiting(w) = &p.patches[0].2 else {
+            panic!()
+        };
+        assert_eq!(w.on, PersonRef::Person(dana));
+        assert_eq!(
+            w.others,
+            [
+                PersonRef::FreeText("lee".into()),
+                PersonRef::FreeText("Sam".into())
+            ]
+        );
+        assert_eq!(w.since, date(2026, 11, 1));
     }
 }

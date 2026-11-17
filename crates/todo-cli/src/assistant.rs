@@ -335,19 +335,24 @@ fn value_text(v: Option<&v1::FieldValue>) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         Kind::Waiting(w) => {
-            w.on.as_ref()
-                .and_then(|p| match &p.r#ref {
-                    Some(v1::person_ref::Ref::FreeText(t)) => Some(format!(
-                        "{t}{}",
-                        if w.reason.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({})", w.reason)
-                        }
-                    )),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "someone".into())
+            // A Person as "someone": the CLI holds no names here.
+            let who: Vec<String> =
+                w.on.iter()
+                    .chain(w.others.iter())
+                    .map(|p| match &p.r#ref {
+                        Some(v1::person_ref::Ref::FreeText(t)) => t.clone(),
+                        _ => "someone".into(),
+                    })
+                    .collect();
+            format!(
+                "{}{}",
+                who.join(", "),
+                if w.reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", w.reason)
+                }
+            )
         }
         Kind::Cleared(_) => "—".into(),
         _ => "?".into(),

@@ -96,11 +96,13 @@ enum Col {
     /// A JSON array column, never NULL.
     Set(&'static str),
     /// A PersonRef, stored as a person id or else free text, while `guard`
-    /// holds.
+    /// holds; with `others`, a JSON list of more PersonRefs (waiting.on's
+    /// people), any of which is a match.
     Person {
         id: &'static str,
         text: &'static str,
         guard: &'static str,
+        others: Option<&'static str>,
     },
     /// `remote_extras`, which validation keeps out of filters and sorts.
     Unbuilt,
@@ -128,11 +130,13 @@ fn col(field: ItemField) -> Col {
             id: "assignee_person_id",
             text: "assignee_text",
             guard: "1",
+            others: None,
         },
         F::Reporter => Person {
             id: "reporter_person_id",
             text: "reporter_text",
             guard: "1",
+            others: None,
         },
         F::Labels => Set("labels"),
         F::Components => Set("components"),
@@ -177,6 +181,7 @@ fn col(field: ItemField) -> Col {
             id: "waiting_on_person_id",
             text: "waiting_on_text",
             guard: waiting!(),
+            others: Some("waiting_others"),
         },
         F::WaitingReason => V(concat!(
             "CASE WHEN ",
@@ -525,7 +530,9 @@ fn presence(sql: &mut Sql, field: ItemField, today: Date) {
         Col::Set(column) => {
             sql.push("(json_array_length(").push(column).push(") > 0)");
         }
-        Col::Person { id, text, guard } => {
+        Col::Person {
+            id, text, guard, ..
+        } => {
             sql.push("(")
                 .push(guard)
                 .push(" AND (")
@@ -543,7 +550,12 @@ fn presence(sql: &mut Sql, field: ItemField, today: Date) {
 /// Whether `field` equals one of `values`: IN, and EQ with one.
 fn equals(sql: &mut Sql, field: ItemField, values: &[&FieldValue], today: Date) {
     match col(field) {
-        Col::Person { id, text, guard } => {
+        Col::Person {
+            id,
+            text,
+            guard,
+            others,
+        } => {
             // IN lists, not an OR per operand, which would nest as deep as
             // the operands are many.
             let (mut ids, mut texts) = (Vec::new(), Vec::new());
@@ -570,6 +582,29 @@ fn equals(sql: &mut Sql, field: ItemField, values: &[&FieldValue], today: Date) 
                     .push(" IN (")
                     .bind_list(&texts)
                     .push("))");
+            }
+            // Any of the others too: each element is {"person": id} or
+            // {"free_text": text}, as events store a PersonRef.
+            if let Some(others) = others
+                && !(ids.is_empty() && texts.is_empty())
+            {
+                sql.push(" OR EXISTS (SELECT 1 FROM json_each(")
+                    .push(others)
+                    .push(") o WHERE ");
+                if !ids.is_empty() {
+                    sql.push("json_extract(o.value, '$.person') IN (")
+                        .bind_list(&ids)
+                        .push(")");
+                }
+                if !texts.is_empty() {
+                    if !ids.is_empty() {
+                        sql.push(" OR ");
+                    }
+                    sql.push("json_extract(o.value, '$.free_text') IN (")
+                        .bind_list(&texts)
+                        .push(")");
+                }
+                sql.push(")");
             }
             if ids.is_empty() && texts.is_empty() {
                 sql.push("0");

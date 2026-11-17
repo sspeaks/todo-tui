@@ -818,3 +818,231 @@ async fn auto_refines_of_items_a_person_just_had_refined_ask_nothing_again() {
     );
     d.stop().await;
 }
+
+/// The directory of the follow-up's test: one Kaily, two Jons, one Theo.
+static MEETING_USERS: [(&str, &str, &str, &str, bool); 5] = [
+    (
+        "JIRAUSER1",
+        "kcollins3",
+        "Kaily Collins",
+        "kcollins3@example.com",
+        true,
+    ),
+    (
+        "JIRAUSER2",
+        "klake2",
+        "Kailyn Lake",
+        "klake2@example.com",
+        true,
+    ),
+    (
+        "JIRAUSER3",
+        "jsmith",
+        "Jon Smith",
+        "jsmith@example.com",
+        true,
+    ),
+    ("JIRAUSER4", "jray", "Jon Ray", "jray@example.com", true),
+    (
+        "JIRAUSER5",
+        "tkoumarian",
+        "Theo Koumarianos",
+        "tkoumarian@example.com",
+        true,
+    ),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_meetings_people_are_found_in_the_directory_and_invited() {
+    // M15 follow-up: "Meet with Kaily, Jon and Theo" left the people in the
+    // title. Now Claude lists them in waiting_on; Kaily and Theo are one user
+    // each in Jira's directory and become People; two Jons make a question;
+    // the answer names one; the meeting invites all three.
+    use todo_jira::fake::FakeJira;
+    let fake = FakeJira::start("pat").await;
+    fake.route("/rest/api/2/myself", |_| {
+        (
+            200,
+            json!({"key": "JIRAUSER9", "name": "seth", "displayName": "Seth", "timeZone": "UTC"}),
+            vec![],
+        )
+    });
+    fake.serve_discovery();
+    fake.serve_users_from(&MEETING_USERS);
+    let home = TempDir::new().unwrap();
+    let tok = home.path().join("jira.token");
+    std::fs::write(&tok, "pat").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // push = false and a scope matching nothing: no pass writes or pulls.
+    let config = format!(
+        "{ON}\n[[instances]]\nid = \"work-jira\"\nkind = \"jira-dc\"\nbase_url = \"{}\"\ncredential = \"file:{}\"\npush = false\n",
+        fake.base_url(),
+        tok.display()
+    );
+    fake.serve_search(Arc::new(Mutex::new(Vec::new())), 100);
+    let d = start_at(
+        home,
+        &config,
+        vec![
+            Ok(json!({
+                "rationale": "A meeting with three people.",
+                "title": "Meet with Kaily, Jon and Theo about the approval flow",
+                "waiting_on": ["Kaily", "Jon", "Theo"],
+                "waiting_reason": "the approval flow"
+            })),
+            Ok(json!({
+                "rationale": "Jon is Jon Smith.",
+                "waiting_on": ["Kaily Collins", "Jon Smith", "Theo Koumarianos"],
+                "questions": ["More?"]
+            })),
+        ],
+    )
+    .await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    let item = capture(
+        &mut items,
+        "Meet with Kaily, Jon and Theo to discuss the approval flow",
+    )
+    .await;
+    let job = ai
+        .refine(RefineRequest {
+            item_ids: vec![item.id.clone()],
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .job
+        .unwrap();
+    let job = done(&mut ai, &job.id).await;
+    assert_eq!(job.state, AssistantJobState::Done as i32, "{}", job.error);
+    let first = suggestions(&d).await.remove(0);
+    assert_eq!(first.questions, ["Which Jon: Jon Smith or Jon Ray?"]);
+    // Kaily and Theo are People now, with their addresses.
+    let mut people =
+        todo_proto::v1::people_service_client::PeopleServiceClient::new(d.channel().await);
+    let listed = people
+        .list_people(todo_proto::v1::ListPeopleRequest::default())
+        .await
+        .unwrap()
+        .into_inner()
+        .people;
+    let names: Vec<&str> = listed.iter().map(|p| p.display_name.as_str()).collect();
+    assert!(
+        names.contains(&"Kaily Collins") && names.contains(&"Theo Koumarianos"),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"Kailyn Lake"));
+
+    // The answer names Jon; the follow-up links all three.
+    let follow = ai
+        .answer(AnswerRequest {
+            suggestion_id: first.id.clone(),
+            answers: vec!["Jon Smith".into()],
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .job
+        .unwrap();
+    let follow = done(&mut ai, &follow.id).await;
+    assert_eq!(
+        follow.state,
+        AssistantJobState::Done as i32,
+        "{}",
+        follow.error
+    );
+    let s = suggestions(&d).await.remove(0);
+    assert!(s.questions.is_empty(), "one round");
+    // Claude saw Kaily and Theo by name, not by id.
+    let prompt = d.asked.lock().unwrap()[1].clone();
+    assert!(
+        !prompt.contains("01"),
+        "an id leaked into the prompt: {prompt}"
+    );
+    let mut pane = SuggestionServiceClient::new(d.channel().await);
+    pane.apply_suggestion_patches(ApplySuggestionPatchesRequest {
+        request_id: new_ulid().to_string(),
+        patch_ids: s.patches.iter().map(|p| p.id.clone()).collect(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let got = get(&mut items, &item.id).await;
+    let w = got.waiting.unwrap();
+    assert_eq!(w.others.len(), 2, "{w:?}");
+    let link = items
+        .build_meeting_link(todo_proto::v1::BuildMeetingLinkRequest {
+            ids: vec![item.id.clone()],
+            subject: None,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        link.attendees,
+        [
+            "kcollins3@example.com",
+            "jsmith@example.com",
+            "tkoumarian@example.com"
+        ]
+    );
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_stay_text_when_jira_cannot_be_asked() {
+    // An instance whose Jira does not answer: the names are kept as Claude
+    // wrote them, and the refine still lands.
+    let home = TempDir::new().unwrap();
+    let tok = home.path().join("jira.token");
+    std::fs::write(&tok, "pat").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let config = format!(
+        "{ON}\n[[instances]]\nid = \"work-jira\"\nkind = \"jira-dc\"\nbase_url = \"http://127.0.0.1:9\"\ncredential = \"file:{}\"\npush = false\n",
+        tok.display()
+    );
+    let d = start_at(
+        home,
+        &config,
+        vec![Ok(
+            json!({"rationale": "r", "waiting_on": ["Kaily", "Theo"]}),
+        )],
+    )
+    .await;
+    let mut items = ItemServiceClient::new(d.channel().await);
+    let mut ai = AssistantServiceClient::new(d.channel().await);
+    let item = capture(&mut items, "meet kaily and theo").await;
+    let job = ai
+        .refine(RefineRequest {
+            item_ids: vec![item.id.clone()],
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .job
+        .unwrap();
+    let job = done(&mut ai, &job.id).await;
+    assert_eq!(job.state, AssistantJobState::Done as i32, "{}", job.error);
+    let s = suggestions(&d).await.remove(0);
+    assert!(s.questions.is_empty());
+    let Some(todo_proto::v1::field_value::Kind::Waiting(w)) =
+        s.patches[0].new.as_ref().and_then(|v| v.kind.as_ref())
+    else {
+        panic!("{s:?}")
+    };
+    let text =
+        |p: &Option<todo_proto::v1::PersonRef>| match p.as_ref().and_then(|p| p.r#ref.as_ref()) {
+            Some(todo_proto::v1::person_ref::Ref::FreeText(t)) => t.clone(),
+            other => panic!("{other:?}"),
+        };
+    assert_eq!(text(&w.on), "Kaily");
+    assert_eq!(text(&w.others.first().cloned()), "Theo");
+    d.stop().await;
+}

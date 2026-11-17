@@ -124,12 +124,16 @@ pub fn line_text(item: &Item, note: Option<&str>) -> String {
         text.push_str(&format!(": {note}"));
     }
     if let Some(w) = &item.overlay.waiting {
-        let on = match &w.on {
-            PersonRef::FreeText(name) => single_line(name),
-            PersonRef::Person(id) => id.to_string(),
-        };
+        let on: Vec<String> = w
+            .people()
+            .map(|p| match p {
+                PersonRef::FreeText(name) => single_line(name),
+                PersonRef::Person(id) => id.to_string(),
+            })
+            .filter(|n| !n.is_empty())
+            .collect();
         if !on.is_empty() {
-            text.push_str(&format!("; waiting on {on}"));
+            text.push_str(&format!("; waiting on {}", on.join(", ")));
         }
     }
     text
@@ -262,6 +266,7 @@ mod tests {
             reason: String::new(),
             since: MON,
             follow_up_on: None,
+            others: Vec::new(),
         });
         assert_eq!(
             line_text(&item, Some("3 of 5 subtasks done")),

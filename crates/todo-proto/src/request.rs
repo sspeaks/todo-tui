@@ -338,6 +338,7 @@ mod tests {
             reason: "review".into(),
             since: date(2026, 10, 1),
             follow_up_on: Some(date(2026, 10, 20)),
+            others: Vec::new(),
         }
     }
 
@@ -459,6 +460,7 @@ mod tests {
             reason: "quote".into(),
             since: date(2026, 9, 1),
             follow_up_on: None,
+            others: Vec::new(),
         });
         item
     }
@@ -597,6 +599,7 @@ mod tests {
                 reason: "quote".into(),
                 since: None,
                 follow_up_on: None,
+                others: Vec::new(),
             }),
             ..Default::default()
         };
@@ -607,6 +610,7 @@ mod tests {
                 reason: "quote".into(),
                 since: TODAY,
                 follow_up_on: None,
+                others: Vec::new(),
             }))
         );
         // Only for the whole waiting.

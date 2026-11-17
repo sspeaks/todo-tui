@@ -37,7 +37,7 @@ pub use mutation::{
     MutationError, MutationOp, Pushes, RestoreSkip, RestoreUnit, SkipReason, apply, is_core,
     pushed, write_field,
 };
-pub use person::{Identity, Match, Person, match_person, resolve_waiting};
+pub use person::{Identity, Match, Named, Person, match_person, named, resolve_waiting};
 pub use query::{MAX_QUERY_BYTES, ParsedQuery, Query, QueryError, parse_query, print_query};
 pub use recurrence::{
     InvalidRule, Rule, RuleError, RuleSpec, Weekday, first_on_or_after, next_after, next_instance,

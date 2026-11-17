@@ -422,6 +422,7 @@ impl From<&core::Waiting> for v1::Waiting {
             reason: w.reason.clone(),
             since: Some(date_to_proto(w.since)),
             follow_up_on: w.follow_up_on.map(date_to_proto),
+            others: w.others.iter().map(Into::into).collect(),
         }
     }
 }
@@ -438,6 +439,11 @@ impl TryFrom<&v1::Waiting> for core::Waiting {
                 .as_ref()
                 .map(|d| date_from_proto("waiting.follow_up_on", d))
                 .transpose()?,
+            others: w
+                .others
+                .iter()
+                .map(|p| person_from_proto("waiting.others", p))
+                .collect::<Result<_>>()?,
         })
     }
 }
@@ -1376,6 +1382,7 @@ impl From<&core::CaptureDraft> for v1::CaptureDraft {
             // The daemon fills these in from the people it knows.
             waiting_person: None,
             waiting_matches: 0,
+            waiting_people: Vec::new(),
         }
     }
 }
@@ -1480,6 +1487,10 @@ mod tests {
             reason: "review".into(),
             since: date(2026, 10, 1),
             follow_up_on: Some(date(2026, 10, 20)),
+            others: vec![
+                core::PersonRef::Person(new_ulid()),
+                core::PersonRef::FreeText("Lee".into()),
+            ],
         });
         o.defer_until = Some(date(2026, 10, 25));
         o.private_notes = "notes".into();

@@ -580,6 +580,18 @@ async fn the_semantics_matrix() {
     let p1 = || val(FieldValue::Person(PersonRef::Person(P1.parse().unwrap())));
     let on = |op, who| one(p(F::WaitingOn, op, vec![who]));
     assert_eq!(fx.ids(&db, on(O::Eq, p1()), SUN).await, [11]);
+    // M15 follow-up: any of the people waited on is a match.
+    let lee = || val(FieldValue::Person(PersonRef::FreeText("lee".into())));
+    assert_eq!(fx.ids(&db, on(O::Eq, lee()), SUN).await, [] as [u32; 0]);
+    let others = format!(r#"[{{"free_text":"lee"}},{{"person":"{P1}"}}]"#);
+    update(&db, fx.id(10), vec![("waiting_others", text(&others))]).await;
+    assert_eq!(fx.ids(&db, on(O::Eq, lee()), SUN).await, [10]);
+    assert_eq!(fx.ids(&db, on(O::Eq, p1()), SUN).await, [10, 11]);
+    assert_eq!(
+        fx.ids(&db, on(O::Ne, p1()), SUN).await,
+        c01_minus(&[10, 11])
+    );
+    update(&db, fx.id(10), vec![("waiting_others", text("[]"))]).await;
     let vendor = |t: &str| val(FieldValue::Person(PersonRef::FreeText(t.into())));
     assert_eq!(
         fx.ids(&db, on(O::Eq, vendor("the vendor")), SUN).await,
@@ -1830,6 +1842,22 @@ fn random_columns(rng: &mut Rng, n: usize, earlier: &[ItemId]) -> Columns {
         ]);
         let follow = opt(rng, 60, |rng| *rng.pick(DATES));
         sets.push(("waiting_follow_up_on", opt_text(follow)));
+        // More people (M15 follow-up), which waiting.on filters match too.
+        if rng.chance(40) {
+            let mut others = Vec::new();
+            if rng.chance(50) {
+                others.push(serde_json::json!({"person": *rng.pick(PEOPLE)}));
+            }
+            if rng.chance(50) {
+                others.push(
+                    serde_json::json!({"free_text": *rng.pick(&["vendor", "Vendor", "lee"])}),
+                );
+            }
+            sets.push((
+                "waiting_others",
+                text(&serde_json::Value::from(others).to_string()),
+            ));
+        }
     } else if rng.chance(10) {
         // Since alone, which the codec does not read as waiting.
         sets.push(("waiting_since", pick_text(rng, DATES)));

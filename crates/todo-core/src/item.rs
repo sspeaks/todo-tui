@@ -83,10 +83,71 @@ pub enum PersonRef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
+    /// The first person it waits on (or will meet with).
     pub on: PersonRef,
     pub reason: String,
     pub since: Date,
     pub follow_up_on: Option<Date>,
+    /// Everyone else, in order, none twice and none `on` (M15 follow-up): a
+    /// meeting waits on several people. Absent in what was stored before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<PersonRef>,
+}
+
+impl Waiting {
+    /// Everyone it waits on: `on`, then the others.
+    pub fn people(&self) -> impl Iterator<Item = &PersonRef> {
+        std::iter::once(&self.on).chain(self.others.iter())
+    }
+
+    /// Whether `who` is one of them.
+    pub fn names(&self, who: &PersonRef) -> bool {
+        self.people().any(|p| p == who)
+    }
+
+    /// A waiting on `people` (at least one), `on` the first: repeats (free
+    /// text compared case aside) dropped.
+    pub fn of_people(
+        people: Vec<PersonRef>,
+        reason: String,
+        since: Date,
+        follow_up_on: Option<Date>,
+    ) -> Option<Waiting> {
+        let mut seen: Vec<PersonRef> = Vec::new();
+        for p in people {
+            if !seen.iter().any(|q| same_person(q, &p)) {
+                seen.push(p);
+            }
+        }
+        let mut it = seen.into_iter();
+        let on = it.next()?;
+        Some(Waiting {
+            on,
+            reason,
+            since,
+            follow_up_on,
+            others: it.collect(),
+        })
+    }
+
+    /// Whether `other` waits on the same people, in any order.
+    pub fn same_people(&self, other: &Waiting) -> bool {
+        let n = self.people().count();
+        n == other.people().count()
+            && self
+                .people()
+                .all(|p| other.people().any(|q| same_person(p, q)))
+    }
+}
+
+/// The same person: the same Person, or the same text, case aside.
+pub fn same_person(a: &PersonRef, b: &PersonRef) -> bool {
+    match (a, b) {
+        (PersonRef::FreeText(x), PersonRef::FreeText(y)) => {
+            x.trim().to_lowercase() == y.trim().to_lowercase()
+        }
+        _ => a == b,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

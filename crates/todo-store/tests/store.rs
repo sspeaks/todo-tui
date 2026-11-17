@@ -695,6 +695,7 @@ async fn capture_stores_every_draft_field() {
         reason: String::new(),
         since: today(),
         follow_up_on: None,
+        others: Vec::new(),
     };
     let mut capture = input("", 100);
     capture.draft = CaptureDraft {
@@ -757,6 +758,7 @@ async fn capture_rejects_an_empty_title_and_unknown_people() {
         reason: String::new(),
         since: today(),
         follow_up_on: None,
+        others: Vec::new(),
     });
     match db.store.capture(person).await {
         Err(StoreError::Mutation {
@@ -1614,6 +1616,7 @@ async fn a_person_reference_must_name_a_known_person() {
         reason: "quote".into(),
         since: date(2026, 2, 20),
         follow_up_on: None,
+        others: Vec::new(),
     };
     let unsupported = |result: Result<_, StoreError>, expected: ItemField| match result {
         Err(StoreError::Mutation {
@@ -2684,6 +2687,7 @@ async fn undo_and_redo_round_trip() {
         reason: "quote".into(),
         since: date(2026, 2, 20),
         follow_up_on: None,
+        others: Vec::new(),
     };
     run(
         &db,

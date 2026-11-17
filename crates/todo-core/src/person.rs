@@ -51,28 +51,65 @@ pub fn count_matches(text: &str, people: &[Person]) -> usize {
     named(text, people).len()
 }
 
+/// What a name is matched against: a known person, or a tracker's user.
+pub trait Named {
+    fn display_name(&self) -> &str;
+    fn username(&self) -> &str;
+    fn emails(&self) -> Vec<&str>;
+}
+
+impl Named for Person {
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+    fn username(&self) -> &str {
+        &self.username
+    }
+    fn emails(&self) -> Vec<&str> {
+        self.emails.iter().map(String::as_str).collect()
+    }
+}
+
+impl Named for crate::remote::RemoteUser {
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+    fn username(&self) -> &str {
+        &self.username
+    }
+    fn emails(&self) -> Vec<&str> {
+        if self.email.is_empty() {
+            Vec::new()
+        } else {
+            vec![&self.email]
+        }
+    }
+}
+
 /// Everyone `text` names in the first tier that names anyone: the whole
 /// username, email or display name, then the display name's first word.
-fn named<'a>(text: &str, people: &'a [Person]) -> Vec<&'a Person> {
+/// The same rule for known people and a tracker's users, so "Kaily" names
+/// Kaily Collins in Jira's directory as it would among People.
+pub fn named<'a, P: Named>(text: &str, people: &'a [P]) -> Vec<&'a P> {
     let t = fold(text);
     if t.is_empty() {
         return Vec::new();
     }
-    let whole = |p: &Person| {
-        fold(&p.username) == t
-            || fold(&p.display_name) == t
-            || p.emails.iter().any(|e| fold(e) == t)
+    let whole = |p: &P| {
+        fold(p.username()) == t
+            || fold(p.display_name()) == t
+            || p.emails().iter().any(|e| fold(e) == t)
     };
     // "Speaks, Seth" is a common Data Center form: the comma is no part of
     // the word.
-    let first = |p: &Person| {
-        p.display_name
+    let first = |p: &P| {
+        p.display_name()
             .split_whitespace()
             .next()
             .is_some_and(|w| fold(w.trim_end_matches([',', ';'])) == t)
     };
-    for tier in [&whole as &dyn Fn(&Person) -> bool, &first] {
-        let found: Vec<&Person> = people.iter().filter(|p| tier(p)).collect();
+    for tier in [&whole as &dyn Fn(&P) -> bool, &first] {
+        let found: Vec<&P> = people.iter().filter(|p| tier(p)).collect();
         if !found.is_empty() {
             return found;
         }
@@ -80,20 +117,35 @@ fn named<'a>(text: &str, people: &'a [Person]) -> Vec<&'a Person> {
     Vec::new()
 }
 
-/// The capture's `~` token against `people` (design 2.3): free text naming
-/// exactly one person becomes that person. Returns what it named.
-pub fn resolve_waiting(draft: &mut CaptureDraft, people: &[Person]) -> Match {
+/// The capture's `~` tokens against `people` (design 2.3): free text
+/// naming exactly one person becomes that person. Returns what each named,
+/// in order (the first is `on`'s); none without a `~`. Two names that turn
+/// out to be the same person count once.
+pub fn resolve_waiting(draft: &mut CaptureDraft, people: &[Person]) -> Vec<Match> {
     let Some(waiting) = &mut draft.waiting else {
-        return Match::None;
+        return Vec::new();
     };
-    let PersonRef::FreeText(text) = &waiting.on else {
-        return Match::None;
-    };
-    let m = match_person(text, people);
-    if let Match::One(id) = m {
-        waiting.on = PersonRef::Person(id);
+    let mut matches = Vec::new();
+    let mut resolved = Vec::new();
+    for who in waiting.people() {
+        let (m, who) = match who {
+            PersonRef::FreeText(text) => match match_person(text, people) {
+                Match::One(id) => (Match::One(id), PersonRef::Person(id)),
+                m => (m, who.clone()),
+            },
+            PersonRef::Person(id) => (Match::One(*id), who.clone()),
+        };
+        if !resolved.contains(&who) {
+            matches.push(m);
+            resolved.push(who);
+        }
     }
-    m
+    let mut it = resolved.into_iter();
+    if let Some(on) = it.next() {
+        waiting.on = on;
+        waiting.others = it.collect();
+    }
+    matches
 }
 
 /// Up to `limit` people for `query`, best first, for completion: a whole
@@ -213,15 +265,30 @@ mod tests {
         ];
         let today = date(2026, 11, 13);
         let mut d = parse_capture("ping ~dana", today);
-        assert_eq!(resolve_waiting(&mut d, &people), Match::One(dana.id));
+        assert_eq!(resolve_waiting(&mut d, &people), [Match::One(dana.id)]);
         assert_eq!(d.waiting.unwrap().on, PersonRef::Person(dana.id));
         let mut d = parse_capture("ping ~alex", today);
-        assert_eq!(resolve_waiting(&mut d, &people), Match::Many);
+        assert_eq!(resolve_waiting(&mut d, &people), [Match::Many]);
         assert_eq!(d.waiting.unwrap().on, PersonRef::FreeText("alex".into()));
         let mut d = parse_capture(r#"ping ~"the vendor""#, today);
-        assert_eq!(resolve_waiting(&mut d, &people), Match::None);
+        assert_eq!(resolve_waiting(&mut d, &people), [Match::None]);
         let mut d = parse_capture("ping", today);
-        assert_eq!(resolve_waiting(&mut d, &people), Match::None);
+        assert!(resolve_waiting(&mut d, &people).is_empty());
+        // Several: each resolved on its own; the same person twice, once.
+        let mut d = parse_capture(r#"meet ~dana ~alex ~"the vendor" ~dana@example.com"#, today);
+        assert_eq!(
+            resolve_waiting(&mut d, &people),
+            [Match::One(dana.id), Match::Many, Match::None]
+        );
+        let w = d.waiting.unwrap();
+        assert_eq!(w.on, PersonRef::Person(dana.id));
+        assert_eq!(
+            w.others,
+            [
+                PersonRef::FreeText("alex".into()),
+                PersonRef::FreeText("the vendor".into())
+            ]
+        );
     }
 
     #[test]

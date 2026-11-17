@@ -71,4 +71,7 @@ pub const FILE_DESCRIPTOR_SET: &[u8] =
 /// (ADR-0012): Item.has_suggestion (ITEM_FIELD_HAS_SUGGESTION),
 /// Suggestion.questions, AssistantService.Answer, and AssistantJob's
 /// trigger, attempts and next_attempt_at; [assistant] auto_refine is read.
-pub const API_MINOR: u32 = 29;
+/// 30: waiting on several people (Waiting.others, CaptureDraft's
+/// waiting_people); every ~ in a capture adds one, and waiting.on filters
+/// match any of them.
+pub const API_MINOR: u32 = 30;

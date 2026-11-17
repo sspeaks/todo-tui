@@ -47,46 +47,70 @@ impl Items {
         let mut draft = parse_capture(text, today);
         let (people, _) = self.0.store.list_people().await.map_err(error::store)?;
         todo_core::resolve_waiting(&mut draft, &people);
-        let waiting = draft.waiting.as_ref().map(|w| w.on.clone());
+        let waiting = draft.waiting.clone();
         let mut out = v1::CaptureDraft::from(&draft);
         describe_waiting(&mut out, text, today, waiting.as_ref(), &people);
         Ok(out)
     }
 }
 
-/// Says in `out` who the `~` text named: the person `on` is, or how many
-/// the free text could have meant. CaptureItem passes the stored Item's
-/// `on`, so a replay or a person added meanwhile never contradicts it.
+/// Says in `out` who each `~` person is: a Person, or how many people the
+/// free text could have meant. `waiting_on`, `waiting_person` and
+/// `waiting_matches` describe the first, `waiting_people` everyone.
+/// CaptureItem passes the stored Item's waiting, so a replay or a person
+/// added meanwhile never contradicts it.
 fn describe_waiting(
     out: &mut v1::CaptureDraft,
     text: &str,
     today: Date,
-    on: Option<&todo_core::PersonRef>,
+    waiting: Option<&todo_core::Waiting>,
     people: &[todo_core::Person],
 ) {
     out.waiting_person = None;
     out.waiting_matches = 0;
-    match on {
-        Some(todo_core::PersonRef::Person(id)) => {
-            out.waiting_on = Some(v1::PersonRef::from(&todo_core::PersonRef::Person(*id)));
-            out.waiting_person = people.iter().find(|p| p.id == *id).map(v1::Person::from);
-        }
-        Some(todo_core::PersonRef::FreeText(t)) => {
-            // As typed (the parse's), not as stored: a matched name is
-            // replaced, a kept one is the same.
-            let typed = match parse_capture(text, today).waiting.map(|w| w.on) {
-                Some(todo_core::PersonRef::FreeText(typed)) => typed,
-                _ => t.clone(),
-            };
-            out.waiting_on = Some(v1::PersonRef::from(&todo_core::PersonRef::FreeText(
-                t.clone(),
-            )));
-            let n = todo_core::person::count_matches(&typed, people);
-            if n > 1 {
-                out.waiting_matches = n as u32;
+    out.waiting_people.clear();
+    let Some(waiting) = waiting else {
+        return;
+    };
+    // The names as typed (the parse's), not as stored: a matched name is
+    // replaced, a kept one is the same text.
+    let typed: Vec<String> = parse_capture(text, today)
+        .waiting
+        .map(|w| {
+            w.people()
+                .filter_map(|p| match p {
+                    todo_core::PersonRef::FreeText(t) => Some(t.clone()),
+                    todo_core::PersonRef::Person(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for who in waiting.people() {
+        let mut one = v1::WaitingPerson {
+            on: Some(v1::PersonRef::from(who)),
+            ..Default::default()
+        };
+        match who {
+            todo_core::PersonRef::Person(id) => {
+                one.person = people.iter().find(|p| p.id == *id).map(v1::Person::from);
+            }
+            todo_core::PersonRef::FreeText(t) => {
+                let as_typed = typed
+                    .iter()
+                    .find(|x| x.trim().eq_ignore_ascii_case(t.trim()))
+                    .unwrap_or(t);
+                let n = todo_core::person::count_matches(as_typed, people);
+                if n > 1 {
+                    one.matches = n as u32;
+                }
             }
         }
-        None => {}
+        out.waiting_people.push(one);
+    }
+    if let Some(first) = out.waiting_people.first() {
+        out.waiting_on.clone_from(&first.on);
+        out.waiting_person.clone_from(&first.person);
+        out.waiting_matches = first.matches;
     }
 }
 
@@ -160,8 +184,8 @@ impl ItemService for Items {
         let created = item.created_at.to_zoned(now.time_zone().clone()).date();
         let mut parsed = v1::CaptureDraft::from(&parse_capture(&req.text, created));
         let (people, _) = self.0.store.list_people().await.map_err(error::store)?;
-        let on = item.overlay.waiting.as_ref().map(|w| &w.on);
-        describe_waiting(&mut parsed, &req.text, created, on, &people);
+        let waiting = item.overlay.waiting.clone();
+        describe_waiting(&mut parsed, &req.text, created, waiting.as_ref(), &people);
         Ok(Response::new(CaptureItemResponse {
             item: Some(v1::Item::from(item)),
             result: Some(result.into()),

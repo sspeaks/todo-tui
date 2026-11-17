@@ -873,10 +873,7 @@ fn set_field(item: &mut Item, field: ItemField, value: &FieldValue) -> Result<()
         }
         F::Waiting => {
             item.overlay.waiting = match value {
-                V::Waiting(waiting) => Some(Waiting {
-                    on: waiting_on(&waiting.on)?,
-                    ..waiting.clone()
-                }),
+                V::Waiting(waiting) => Some(waiting_people(waiting)?),
                 V::Cleared => None,
                 _ => return Err(wrong_type()),
             }
@@ -886,7 +883,15 @@ fn set_field(item: &mut Item, field: ItemField, value: &FieldValue) -> Result<()
                 return Err(MutationError::ParentUnset(field));
             };
             match (field, value) {
-                (F::WaitingOn, V::Person(on)) => waiting.on = waiting_on(on)?,
+                // The first person only; the others stay, but for one now
+                // the same as the first.
+                (F::WaitingOn, V::Person(on)) => {
+                    waiting.on = waiting_on(on)?;
+                    let first = waiting.on.clone();
+                    waiting
+                        .others
+                        .retain(|p| !crate::item::same_person(p, &first));
+                }
                 (F::WaitingOn, V::Cleared) => return Err(invalid("clear waiting instead")),
                 (F::WaitingReason, V::String(reason)) => waiting.reason.clone_from(reason),
                 (F::WaitingSince, V::Date(since)) => waiting.since = *since,
@@ -952,6 +957,22 @@ fn set_field(item: &mut Item, field: ItemField, value: &FieldValue) -> Result<()
         | F::IsOverdue => return Err(MutationError::ReadOnly(field)),
     }
     Ok(())
+}
+
+/// `waiting` with each person checked as [`waiting_on`] does, and the
+/// others without repeats or the first.
+fn waiting_people(waiting: &Waiting) -> Result<Waiting, MutationError> {
+    let people = waiting
+        .people()
+        .map(waiting_on)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Waiting::of_people(
+        people,
+        waiting.reason.clone(),
+        waiting.since,
+        waiting.follow_up_on,
+    )
+    .expect("on is always one"))
 }
 
 /// A person id, or non-empty free text (stored trimmed).
@@ -1060,6 +1081,7 @@ mod tests {
             reason: "quote".into(),
             since: date(2026, 10, 20),
             follow_up_on: None,
+            others: Vec::new(),
         }
     }
 
@@ -1640,6 +1662,45 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn waiting_on_several() {
+        // M15 follow-up: each person checked and trimmed, the first not
+        // among the others, none twice.
+        let mut set_to = waiting(PersonRef::FreeText(" Dana ".into()));
+        set_to.others = vec![
+            PersonRef::FreeText("dana".into()),
+            PersonRef::Person(id(2)),
+            PersonRef::FreeText(" Lee".into()),
+            PersonRef::Person(id(2)),
+        ];
+        let applied = set(&item(), F::Waiting, V::Waiting(set_to.clone())).unwrap();
+        let w = applied.item.overlay.waiting.clone().unwrap();
+        assert_eq!(w.on, PersonRef::FreeText("Dana".into()));
+        assert_eq!(
+            w.others,
+            [PersonRef::Person(id(2)), PersonRef::FreeText("Lee".into())]
+        );
+        set_to.others.push(PersonRef::FreeText(" ".into()));
+        assert!(matches!(
+            set(&item(), F::Waiting, V::Waiting(set_to)),
+            Err(MutationError::Invalid {
+                field: F::WaitingOn,
+                ..
+            })
+        ));
+        // waiting.on replaces the first only; one of the others becoming
+        // the first is not kept twice.
+        let applied = set(
+            &applied.item,
+            F::WaitingOn,
+            V::Person(PersonRef::Person(id(2))),
+        )
+        .unwrap();
+        let w = applied.item.overlay.waiting.unwrap();
+        assert_eq!(w.on, PersonRef::Person(id(2)));
+        assert_eq!(w.others, [PersonRef::FreeText("Lee".into())]);
     }
 
     #[test]

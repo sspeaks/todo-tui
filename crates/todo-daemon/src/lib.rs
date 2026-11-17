@@ -5,6 +5,7 @@ mod backup;
 pub mod client;
 pub mod config;
 mod conn;
+mod directory;
 mod error;
 mod logging;
 pub mod paths;

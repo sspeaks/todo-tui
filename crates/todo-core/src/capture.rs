@@ -199,8 +199,9 @@ fn apply_effects(
     let mut winners = HashMap::new();
     let mut labels = HashSet::new();
     let mut recurrence = None;
+    // Labels and people add up; any other kind, the last wins.
     for (i, effect) in &parsed {
-        if !matches!(effect, Effect::Label(_)) {
+        if !matches!(effect, Effect::Label(_) | Effect::Waiting(_)) {
             winners.insert(draft.tokens[*i].kind, *i);
         }
     }
@@ -222,12 +223,20 @@ fn apply_effects(
                 }
             }
             Effect::Waiting(name) => {
-                draft.waiting = Some(Waiting {
-                    on: PersonRef::FreeText(name),
-                    reason: String::new(),
-                    since: today,
-                    follow_up_on: None,
-                });
+                let who = PersonRef::FreeText(name);
+                match &mut draft.waiting {
+                    Some(w) if w.people().any(|p| crate::item::same_person(p, &who)) => {}
+                    Some(w) => w.others.push(who),
+                    None => {
+                        draft.waiting = Some(Waiting {
+                            on: who,
+                            reason: String::new(),
+                            since: today,
+                            follow_up_on: None,
+                            others: Vec::new(),
+                        });
+                    }
+                }
             }
             Effect::Status(s) => draft.status = s,
             Effect::Recurrence(spec) => recurrence = Some(spec),
@@ -412,6 +421,7 @@ mod tests {
             reason: String::new(),
             since: TODAY,
             follow_up_on: None,
+            others: Vec::new(),
         })
     }
 
@@ -653,9 +663,13 @@ mod tests {
         assert_eq!(draft.due_date, Some(date(2026, 10, 26)));
         assert_eq!(draft.warnings, ["^tom: overridden by ^mon"]);
 
-        let draft = parse(r#"x ~a ~"b c""#);
-        assert_eq!(draft.waiting, free_text("b c"));
-        assert_eq!(draft.warnings, [r#"~a: overridden by ~"b c""#]);
+        // People add up, as labels do: a meeting waits on several. A repeat
+        // (case aside) counts once.
+        let draft = parse(r#"x ~a ~"b c" ~A"#);
+        let mut both = free_text("a").unwrap();
+        both.others = vec![PersonRef::FreeText("b c".into())];
+        assert_eq!(draft.waiting, Some(both));
+        assert!(draft.warnings.is_empty(), "{:?}", draft.warnings);
 
         let draft = parse("x >next >someday");
         assert_eq!(draft.status, Status::Someday);

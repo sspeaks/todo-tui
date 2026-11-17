@@ -190,6 +190,7 @@ mod tests {
             reason: String::new(),
             since,
             follow_up_on: Some(follow_up_on),
+            others: Vec::new(),
         })
     }
 

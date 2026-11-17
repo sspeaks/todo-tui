@@ -24,7 +24,7 @@ const UNDO_0013: &str = "DROP INDEX assistant_jobs_runnable; DROP TABLE assistan
     ALTER TABLE assistant_jobs DROP COLUMN trigger; ALTER TABLE assistant_jobs DROP COLUMN not_before;
     ALTER TABLE assistant_jobs DROP COLUMN attempts; ALTER TABLE assistant_jobs DROP COLUMN answers_for;
     ALTER TABLE assistant_jobs DROP COLUMN answers; ALTER TABLE suggestions DROP COLUMN questions;
-    ALTER TABLE items DROP COLUMN has_suggestion;";
+    ALTER TABLE items DROP COLUMN has_suggestion; ALTER TABLE items DROP COLUMN waiting_others;";
 
 fn open() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -3014,6 +3014,36 @@ async fn capture_links_waiting_on_to_the_one_person_it_names() {
     assert_eq!(
         item.overlay.waiting.unwrap().on,
         todo_core::PersonRef::FreeText("the vendor".into())
+    );
+    // M15 follow-up: a meeting waits on several, each linked on its own,
+    // stored and read back, and exported and imported with them.
+    let (item, _) = store
+        .capture(capture("meet ~alex ~dana ~\"the vendor\""))
+        .await
+        .unwrap();
+    let w = item.overlay.waiting.clone().unwrap();
+    assert_eq!(w.on, todo_core::PersonRef::FreeText("alex".into()));
+    assert_eq!(
+        w.others,
+        [
+            todo_core::PersonRef::Person(dana),
+            todo_core::PersonRef::FreeText("the vendor".into())
+        ]
+    );
+    let read = store.get_item(item.id, TODAY).await.unwrap().item;
+    assert_eq!(read.overlay.waiting, Some(w.clone()));
+    let export = store.export(true).await.unwrap();
+    let (_b, target) = open();
+    target.import(export.revision, export.rows).await.unwrap();
+    assert_eq!(
+        target
+            .get_item(item.id, TODAY)
+            .await
+            .unwrap()
+            .item
+            .overlay
+            .waiting,
+        Some(w)
     );
 }
 

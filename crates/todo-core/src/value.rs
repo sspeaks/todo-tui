@@ -146,11 +146,20 @@ impl FieldValue {
 
     /// Whether a field holding `self` still holds `other`, for undo's
     /// still-matching check (design 3.10): equality, except that string sets
-    /// compare as sets (order and repeats are ignored).
+    /// compare as sets (order and repeats are ignored), and a waiting's
+    /// others too (the first person is the first).
     pub fn matches(&self, other: &FieldValue) -> bool {
         match (self, other) {
             (FieldValue::StringSet(a), FieldValue::StringSet(b)) => {
                 a.iter().collect::<HashSet<_>>() == b.iter().collect::<HashSet<_>>()
+            }
+            (FieldValue::Waiting(a), FieldValue::Waiting(b)) => {
+                a.on == b.on
+                    && a.reason == b.reason
+                    && a.since == b.since
+                    && a.follow_up_on == b.follow_up_on
+                    && a.others.iter().collect::<HashSet<_>>()
+                        == b.others.iter().collect::<HashSet<_>>()
             }
             _ => self == other,
         }
@@ -272,6 +281,7 @@ mod tests {
             reason: "quote".into(),
             since: date(2026, 10, 20),
             follow_up_on: Some(date(2026, 10, 27)),
+            others: Vec::new(),
         });
         overlay.defer_until = Some(date(2026, 11, 1));
         overlay.private_notes = "notes".into();
@@ -630,6 +640,7 @@ mod tests {
                     reason: "review".into(),
                     since: date(2026, 10, 20),
                     follow_up_on: None,
+                    others: Vec::new(),
                 }),
                 json!({"waiting": {
                     "on": {"person": "01JB8X4Z5Q6R7S8T9V0W1X2Y3Z"},

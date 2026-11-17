@@ -452,7 +452,8 @@ async fn the_migration_marks_items_claude_waits_on() {
          ALTER TABLE assistant_jobs DROP COLUMN answers_for;
          ALTER TABLE assistant_jobs DROP COLUMN answers;
          ALTER TABLE suggestions DROP COLUMN questions;
-         ALTER TABLE items DROP COLUMN has_suggestion;",
+         ALTER TABLE items DROP COLUMN has_suggestion;
+         ALTER TABLE items DROP COLUMN waiting_others;",
     )
     .unwrap();
     conn.pragma_update(None, "user_version", 12).unwrap();
