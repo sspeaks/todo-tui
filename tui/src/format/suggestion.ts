@@ -15,7 +15,7 @@ import {
   SuggestionSource,
 } from "@todo-tui/client";
 import { dayOf, shortDay } from "./dates.js";
-import { type People, personName, priorityName } from "./item.js";
+import { type People, peopleNames, personName, priorityName } from "./item.js";
 import { singleLine, truncate } from "./text.js";
 
 /** A status patch: the category, or the resolution kind; the two read and apply as one. */
@@ -74,7 +74,7 @@ export function valueText(v: FieldValue | undefined, today: number, people?: Peo
     case "person":
       return personName(k.value, people) || "—";
     case "waiting":
-      return `⧗${personName(k.value.on, people)}${k.value.followUpOn ? ` · follow up ${shortDay(dayOf(k.value.followUpOn), today)}` : ""}`;
+      return `⧗${peopleNames(k.value, people)}${k.value.followUpOn ? ` · follow up ${shortDay(dayOf(k.value.followUpOn), today)}` : ""}`;
     default:
       return "?";
   }

@@ -103,6 +103,12 @@ export function personName(p: PersonRef | undefined, people?: People): string {
   return "";
 }
 
+/** Everyone `waiting` waits on, by name: "Kaily Collins, Jon, Theo Koumarianos". */
+export function peopleNames(waiting: { on?: PersonRef; others: readonly PersonRef[] } | undefined, people?: People): string {
+  if (!waiting?.on) return "";
+  return [waiting.on, ...waiting.others].map((p) => personName(p, people) || "someone").join(", ");
+}
+
 /** A person's first email address, or "". */
 export function personEmail(p: PersonRef | undefined, people?: People): string {
   if (p?.ref.case !== "personId") return "";
@@ -123,9 +129,9 @@ export interface RowCells {
   /** "^Fri"; red when overdue. */
   due: string;
   overdue: boolean;
-  /** "⧗dana 3d"; highlighted once the follow-up is due. */
+  /** "⧗dana 3d", "⧗Kaily +2 3d"; highlighted once the follow-up is due. */
   waiting: string;
-  /** The age at the end of `waiting` (" 3d"), kept when the name is cut. */
+  /** The tail of `waiting` kept when the name is cut: how many more people and the age (" +2 3d"). */
   waitingAge: string;
   followUpDue: boolean;
   /** ⏸date when deferred, ↑ pending push, ! conflict or push failure, 🔁 recurring. */
@@ -139,7 +145,8 @@ export function rowCells(item: Item, today: number, people?: People): RowCells {
   let waitingText = "";
   let age = "";
   if (waiting) {
-    age = waiting.since ? ` ${Math.max(0, today - dayOf(waiting.since))}d` : "";
+    const more = waiting.others.length ? ` +${waiting.others.length}` : "";
+    age = `${more}${waiting.since ? ` ${Math.max(0, today - dayOf(waiting.since))}d` : ""}`;
     waitingText = `⧗${personName(waiting.on, people)}${age}`;
   }
   const markers: string[] = [];

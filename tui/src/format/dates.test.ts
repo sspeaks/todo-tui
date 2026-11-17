@@ -57,6 +57,16 @@ describe("date labels", () => {
       markers: "⏸Nov 3 ✦ ↑ ! 🔁",
       energy: "▄",
     });
+    // Several people: the first by name, how many more, the age kept with it.
+    const meeting = create(ItemSchema, {
+      waiting: {
+        on: { ref: { case: "freeText", value: "Kaily" } },
+        others: [{ ref: { case: "freeText", value: "Jon" } }, { ref: { case: "freeText", value: "Theo" } }],
+        since: { year: 2026, month: 10, day: 23 },
+      },
+    });
+    expect(rowCells(meeting, today)).toMatchObject({ waiting: "⧗Kaily +2 3d", waitingAge: " +2 3d" });
+    expect(fitWaiting(rowCells(meeting, today), 10)).toBe("⧗Ka… +2 3d");
     expect(rowCells(create(ItemSchema, { deferUntil: { year: 2026, month: 10, day: 26 } }), today)).toMatchObject({
       parent: "",
       progress: "",

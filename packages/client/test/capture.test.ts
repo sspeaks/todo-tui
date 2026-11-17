@@ -203,9 +203,11 @@ describe("parseCaptureText", () => {
     expect(draft.dueDate).toEqual(date(2026, 10, 26));
     expect(draft.warnings).toEqual(["^tom: overridden by ^mon"]);
 
-    draft = parse('x ~a ~"b c"');
-    expect(draft.waitingOn).toEqual(freeText("b c"));
-    expect(draft.warnings).toEqual(['~a: overridden by ~"b c"']);
+    // People add up instead (M15 follow-up), a repeat counted once.
+    draft = parse('x ~a ~"b c" ~A');
+    expect(draft.waitingOn).toEqual(freeText("a"));
+    expect(draft.waitingPeople.map((w) => w.on)).toEqual([freeText("a"), freeText("b c")]);
+    expect(draft.warnings).toEqual([]);
 
     draft = parse("x >next >someday");
     expect(draft.status).toBe(Status.SOMEDAY);

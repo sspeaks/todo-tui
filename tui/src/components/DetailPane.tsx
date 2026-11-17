@@ -257,8 +257,14 @@ export function DetailPane({ id, width, height, focused }: { id: string | undefi
         <Field label="Waiting" dim={!waiting}>
           {waiting
             ? [
-                personName(waiting.on, people) || "someone",
-                personEmail(waiting.on, people),
+                // Each person with their address: "Kaily Collins <kcollins3@…>, Jon".
+                [waiting.on, ...waiting.others]
+                  .map((p) => {
+                    const name = personName(p, people) || "someone";
+                    const email = personEmail(p, people);
+                    return email ? `${name} <${email}>` : name;
+                  })
+                  .join(", "),
                 waiting.since ? `since ${shortDay(dayOf(waiting.since), today)} (${Math.max(0, today - dayOf(waiting.since))}d)` : "",
                 waiting.followUpOn ? `follow up ${shortDay(dayOf(waiting.followUpOn), today)}` : "",
                 singleLine(waiting.reason),

@@ -6,7 +6,7 @@ import { create } from "@bufbuild/protobuf";
 import { DateSchema } from "./gen/google/type/date_pb.js";
 import { PersonRefSchema } from "./gen/todo/v1/common_pb.js";
 import { Energy, Priority, Status } from "./gen/todo/v1/item_pb.js";
-import { type CaptureDraft, CaptureDraftSchema, CaptureTokenKind, CaptureTokenSchema } from "./gen/todo/v1/item_service_pb.js";
+import { type CaptureDraft, CaptureDraftSchema, CaptureTokenKind, CaptureTokenSchema, WaitingPersonSchema } from "./gen/todo/v1/item_service_pb.js";
 import { parseDateExpr, protoDate, rustTrim } from "./dates.js";
 import { type RuleSpec, firstOccurrence, parseRule, resolve, ruleToProto } from "./recurrence.js";
 
@@ -42,7 +42,8 @@ interface Word {
  * Parses capture text against day `today`, as `todo_core::parse_capture`
  * does. Never fails: a token that does not parse stays in the title with a
  * warning, and text without any title words is kept whole as the title
- * with no token applied. A `~` token's waiting is free text, since `today`.
+ * with no token applied. Each `~` token adds a person, free text, since
+ * `today`: the first is `waitingOn`, everyone in `waitingPeople`.
  */
 export function parseCaptureText(text: string, today: number): CaptureDraft {
   const chars = Array.from(text);
@@ -92,7 +93,9 @@ export function parseCaptureText(text: string, today: number): CaptureDraft {
  */
 function applyEffects(draft: CaptureDraft, parsed: readonly [number, Effect][], typed: readonly string[], today: number): void {
   const winners = new Map<CaptureTokenKind, number>();
-  for (const [i, effect] of parsed) if (effect.set !== "label") winners.set(draft.tokens[i]!.kind, i);
+  // Labels and people add up; any other kind, the last wins.
+  for (const [i, effect] of parsed) if (effect.set !== "label" && effect.set !== "waiting") winners.set(draft.tokens[i]!.kind, i);
+  const people: string[] = [];
   const labels = new Set<string>();
   let due: number | undefined;
   let spec: RuleSpec | undefined;
@@ -121,9 +124,15 @@ function applyEffects(draft: CaptureDraft, parsed: readonly [number, Effect][], 
           draft.labels.push(effect.label);
         }
         break;
-      case "waiting":
-        draft.waitingOn = create(PersonRefSchema, { ref: { case: "freeText", value: effect.name } });
+      case "waiting": {
+        // A repeat (case aside) counts once; the first is waiting_on.
+        if (people.some((p) => p.toLowerCase() === effect.name.toLowerCase())) break;
+        people.push(effect.name);
+        const on = create(PersonRefSchema, { ref: { case: "freeText", value: effect.name } });
+        draft.waitingOn ??= on;
+        draft.waitingPeople.push(create(WaitingPersonSchema, { on }));
         break;
+      }
       case "status":
         draft.status = effect.status;
         break;

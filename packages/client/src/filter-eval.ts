@@ -879,7 +879,10 @@ function clausesMatch(item: Item, allOf: readonly RClause[], anyOf: readonly RCl
 
 function predicateMatches(item: Item, p: RPred, today: number): boolean {
   const value = valueOf(item, p.field, today);
-  const equals = () => value !== undefined && p.values.some((x) => same(value, x));
+  // waiting.on is everyone it waits on: any of them is the one asked for.
+  const people = p.field === ItemField.WAITING_ON && item.waiting ? [item.waiting.on, ...item.waiting.others].map(person) : [];
+  const equals = () =>
+    people.length ? p.values.some((x) => people.some((v) => v !== undefined && same(v, x))) : value !== undefined && p.values.some((x) => same(value, x));
   const members = value?.k === "set" ? value.v : [];
   const member = (x: Value) => x.k === "str" && members.includes(x.v);
   switch (p.op) {

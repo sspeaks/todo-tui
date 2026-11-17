@@ -406,6 +406,30 @@ describe("w and W", () => {
     expect(t.byTitle("X")?.waiting?.on?.ref).toEqual({ case: "personId", value: dana.id });
   });
 
+  it("waits on several people, comma-separated: tab completes the last, the same set keeps since (M15 follow-up)", async () => {
+    const fd = dated([item("X")]);
+    const dana = fd.daemon.putPerson({ displayName: "Dana Example", username: "dana", emails: ["dana@example.com"] });
+    const t = await setup(fd, { now: clock });
+    await vi.waitFor(() => expect(t.store.people.get(dana.id)).toBeDefined());
+    await t.c.press("wthe vendor, Da<tab>");
+    expect((await prompt(t)).line.text).toBe("the vendor, Dana Example ");
+    await t.c.press("^fri");
+    expect((await prompt(t)).preview?.text).toBe("→ ⧗the vendor, Dana Example <dana@example.com> · follow up Fri Oct 30");
+    await t.c.press("<enter>");
+    const w = t.byTitle("X")?.waiting;
+    expect(w?.on?.ref).toEqual({ case: "freeText", value: "the vendor" });
+    expect(w?.others.map((o) => o.ref)).toEqual([{ case: "personId", value: dana.id }]);
+    expect(w?.since).toMatchObject(date(26));
+    // Prefilled with everyone; the same two, either order, keep since.
+    await t.c.press("w");
+    expect((await prompt(t)).line.text).toBe("the vendor, Dana Example ^2026-10-30");
+    await t.c.press("<ctrl+u>dana, The Vendor ^mon<enter>");
+    expect(t.byTitle("X")?.waiting).toMatchObject({ since: date(26), followUpOn: date(2, 11) });
+    // One more starts over.
+    await t.c.press("w<ctrl+u>dana, the vendor, sam<enter>");
+    expect(t.byTitle("X")?.waiting?.others).toHaveLength(2);
+  });
+
   it("tab with no one here asks Jira's directory, and enter adds the person found", async () => {
     const fd = dated([item("X")]);
     fd.daemon.putDirectoryUser({ accountId: "JIRAUSER3", displayName: "Jordan Lee", username: "jlee", email: "jordan.lee@example.com" });

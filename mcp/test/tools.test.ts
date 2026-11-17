@@ -120,6 +120,19 @@ describe("todo mcp tools", () => {
     expect(done.waiting).toBeUndefined();
   });
 
+  it("waits on several people at once, and a meeting link invites them (M15 follow-up)", async () => {
+    const { call, daemon } = await harness();
+    const dana = daemon.putPerson({ displayName: "Dana Example", username: "dana", emails: ["dana@example.com"] });
+    const { item } = await call("todo_capture", { text: "Meet about the budget ~dana ~lee@example.com" });
+    expect(item.waiting.on.person_id).toBe(dana.id);
+    expect(item.waiting.others).toEqual(["lee@example.com"]);
+    const set = await call("todo_update", { id: item.id, waiting_on: ["Sam", `person:${dana.id}`], follow_up: "fri" });
+    expect(set.waiting).toMatchObject({ on: "Sam", follow_up_on: "2026-11-06" });
+    expect(set.waiting.others).toEqual([{ name: "Dana Example", email: "dana@example.com", person_id: dana.id }]);
+    const link = await call("todo_meeting_link", { ids: [item.id] });
+    expect(link.attendees).toEqual(["dana@example.com"]);
+  });
+
   it("names People: ~ links the one person it names, todo_people finds them, and waiting_on takes person:<id>", async () => {
     const { call, daemon } = await harness();
     const dana = daemon.putPerson({ displayName: "Dana Example", username: "dana", emails: ["dana@example.com"] });

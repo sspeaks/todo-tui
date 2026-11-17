@@ -90,7 +90,8 @@ export function meeting(items: readonly Item[], subject?: string, emails: (perso
   }
   const attendees: string[] = [];
   for (const item of items) {
-    for (const who of [item.waiting?.on?.ref, item.assignee?.ref, item.reporter?.ref]) {
+    const waited = item.waiting ? [item.waiting.on, ...item.waiting.others] : [];
+    for (const who of [...waited.map((w) => w?.ref), item.assignee?.ref, item.reporter?.ref]) {
       // A Person's current address only: an old one would bounce.
       const addrs = who?.case === "freeText" ? [who.value] : who?.case === "personId" ? emails(who.value).slice(0, 1) : [];
       for (const raw of addrs) {

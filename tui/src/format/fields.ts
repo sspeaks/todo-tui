@@ -66,6 +66,22 @@ export const waitingPrefix = (text: string): string => {
   return at < 0 ? text : text.slice(0, at);
 };
 
+/** `w`'s people: "Kaily, Jon Smith" is two, comma-separated; empty names dropped. */
+export const waitingNames = (person: string): string[] =>
+  person
+    .split(",")
+    .map((n) => n.trim())
+    .filter(Boolean);
+
+/** Where the name being typed starts in `w`'s person part: after the last comma (and its space). */
+export function lastNameStart(prefix: string): number {
+  const comma = prefix.lastIndexOf(",");
+  if (comma < 0) return 0;
+  let at = comma + 1;
+  while (prefix[at] === " ") at += 1;
+  return at;
+}
+
 /** The longest prefix `names` share, compared without case. */
 export function commonPrefix(names: readonly string[]): string {
   const [first, ...rest] = names;

@@ -38,6 +38,8 @@ import {
 import {
   type AddRelationRequest,
   type CaptureDraft,
+  type WaitingPerson,
+  WaitingPersonSchema,
   type CaptureItemRequest,
   type GetStatusCountsRequest,
   GetActivityReportResponseSchema,
@@ -1728,19 +1730,33 @@ export class FakeDaemon {
   }
 
   /**
-   * `~name` naming exactly one known person is that person (design 2.3),
-   * and the draft says who; two or more, how many, kept as free text.
+   * Each `~name` naming exactly one known person is that person (design
+   * 2.3), and the draft says who; two or more, how many, kept as free text.
+   * Two names for the same person count once. waiting_on, waiting_person
+   * and waiting_matches describe the first.
    */
   private resolveWaiting(draft: CaptureDraft): CaptureDraft {
-    const on = draft.waitingOn?.ref;
-    if (on?.case !== "freeText") return draft;
-    const named = namedBy(on.value, this.people.values());
-    if (named.length === 1 && named[0]) {
-      draft.waitingOn = create(PersonRefSchema, { ref: { case: "personId", value: named[0].id } });
-      draft.waitingPerson = named[0];
-    } else if (named.length > 1) {
-      draft.waitingMatches = named.length;
+    const seen: string[] = [];
+    const people: WaitingPerson[] = [];
+    for (const w of draft.waitingPeople) {
+      const on = w.on?.ref;
+      if (on?.case !== "freeText") continue;
+      const named = namedBy(on.value, this.people.values());
+      const one = named.length === 1 ? named[0] : undefined;
+      const key = one ? `p:${one.id}` : `t:${on.value.toLowerCase()}`;
+      if (seen.includes(key)) continue;
+      seen.push(key);
+      people.push(
+        one
+          ? create(WaitingPersonSchema, { on: { ref: { case: "personId", value: one.id } }, person: one })
+          : create(WaitingPersonSchema, { on: w.on, matches: named.length > 1 ? named.length : 0 }),
+      );
     }
+    draft.waitingPeople = people;
+    const first = people[0];
+    draft.waitingOn = first?.on;
+    draft.waitingPerson = first?.person;
+    draft.waitingMatches = first?.matches ?? 0;
     return draft;
   }
 
@@ -1785,7 +1801,9 @@ export class FakeDaemon {
       ...withStatus(INBOX_TRIPLE, draft.status),
       status: draft.status,
       ...(draft.dueDate !== undefined && { dueDate: draft.dueDate }),
-      ...(draft.waitingOn !== undefined && { waiting: { on: draft.waitingOn, reason: "", since: protoDate(day) } }),
+      ...(draft.waitingOn !== undefined && {
+        waiting: { on: draft.waitingOn, reason: "", since: protoDate(day), others: draft.waitingPeople.slice(1).flatMap((w) => (w.on ? [w.on] : [])) },
+      }),
       ...(parentId !== undefined && { parentId }),
     });
     if (draft.recurrence !== undefined) {
@@ -1923,8 +1941,13 @@ export class FakeDaemon {
       if (problem) throw badRequest(`${p.prefix}item.parent_id`, problem);
       // A person id must name a known person (design 3.5).
       for (const c of changes) {
-        const ref = c.field === "waiting" ? (c.new as Waiting | undefined)?.on?.ref : c.field === "assignee" || c.field === "reporter" ? (c.new as PersonRef | undefined)?.ref : undefined;
-        if (ref?.case === "personId" && !this.people.has(ref.value.toUpperCase())) {
+        const w = c.field === "waiting" ? (c.new as Waiting | undefined) : undefined;
+        const refs = w
+          ? [w.on, ...w.others].map((r) => r?.ref)
+          : c.field === "assignee" || c.field === "reporter"
+            ? [(c.new as PersonRef | undefined)?.ref]
+            : [];
+        if (refs.some((ref) => ref?.case === "personId" && !this.people.has(ref.value.toUpperCase()))) {
           const path = c.field === "waiting" ? "waiting.on" : c.field;
           throw badRequest(`${p.prefix}item.${path}`, "names no known person");
         }
@@ -2754,6 +2777,16 @@ function patchOf(p: Planned, item: Item, now: Timestamp): Fields {
         } else if (field === "waiting" && value !== undefined) {
           const waiting = clone(WaitingSchema, value as Waiting);
           waiting.on = waitingOn(waiting.on!, p.prefix);
+          // Each of the others too, none twice and none the first.
+          const seen = [personKey(waiting.on)];
+          waiting.others = waiting.others
+            .map((o) => waitingOn(o, p.prefix))
+            .filter((o) => {
+              const k = personKey(o);
+              if (seen.includes(k)) return false;
+              seen.push(k);
+              return true;
+            });
           value = waiting;
         }
         if (field === "title" && typeof value === "string") {
@@ -3451,6 +3484,9 @@ const LINE_BREAK = /[\n\r\v\f\u0085\u2028\u2029]/;
 /** What a label must not contain: Unicode White_Space or a control character, as todo_core checks. */
 const BAD_LABEL = /[\p{White_Space}\p{Cc}]/u;
 
+/** A person's identity: the Person, or the text case aside. */
+const personKey = (r: PersonRef): string => (r.ref.case === "personId" ? `p:${r.ref.value.toUpperCase()}` : `t:${String(r.ref.value ?? "").toLowerCase()}`);
+
 /** `on` as the daemon stores a waiting's person: free text trimmed, and then not empty. */
 function waitingOn(on: PersonRef, prefix: string): PersonRef {
   if (on.ref.case !== "freeText") return on;
@@ -3470,6 +3506,8 @@ function withWaitingField(waiting: Waiting, path: string, value: unknown, prefix
     case "waiting.on":
       if (value === undefined) throw badRequest(`${prefix}item.waiting.on`, "clear waiting instead");
       out.on = waitingOn(value as PersonRef, prefix);
+      // The first only; one of the others now the first is not kept twice.
+      out.others = out.others.filter((o) => personKey(o) !== personKey(out.on!));
       break;
     case "waiting.reason":
       out.reason = value as string;

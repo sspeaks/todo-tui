@@ -474,10 +474,12 @@ export function registerTools(server: McpServer, clients: TodoClients, opts: Too
         defer_until: DATE.optional().describe("Hide the item from views until this date"),
         labels: z.array(z.string()).optional().describe("The whole new label set (replaces the old one)"),
         waiting_on: z
-          .string()
+          .union([z.string(), z.array(z.string()).min(1).max(20)])
           .nullable()
           .optional()
-          .describe('Who or what it waits on: "person:<person_id>" from todo_people for a known person, else free text; null or empty to stop waiting'),
+          .describe(
+            'Who or what it waits on, or everyone a meeting is with: one, or a list (the first is "on"). Each "person:<person_id>" from todo_people for a known person, else free text; null or empty to stop waiting',
+          ),
         waiting_reason: z.string().optional(),
         follow_up: DATE.optional().describe("When to chase the waiting-on"),
         private_notes: z.string().optional().describe("Markdown, local only"),
@@ -511,20 +513,43 @@ export function registerTools(server: McpServer, clients: TodoClients, opts: Too
           // on an item already waiting, change only the subfields given.
           const followUp = args.follow_up === undefined ? undefined : await date(args.follow_up);
           const sub: [string, string, unknown][] = [];
-          if (args.waiting_on !== undefined) {
-            // "person:<id>" names a Person (todo_people); anything else is free text.
-            const id = /^person:([0-9A-Za-z]{26})$/.exec(args.waiting_on.trim())?.[1];
-            const on = id ? { ref: { case: "personId", value: id.toUpperCase() } } : { ref: { case: "freeText", value: args.waiting_on } };
-            sub.push(["waiting.on", "on", on]);
+          // "person:<id>" names a Person (todo_people); anything else is free text.
+          const refOf = (who: string) => {
+            const id = /^person:([0-9A-Za-z]{26})$/.exec(who.trim())?.[1];
+            return id ? { ref: { case: "personId", value: id.toUpperCase() } } : { ref: { case: "freeText", value: who } };
+          };
+          if (Array.isArray(args.waiting_on)) {
+            // Everyone at once: the whole waiting, its reason and follow-up
+            // kept (or given); since restarts unless the people are the same.
+            const [on, ...others] = args.waiting_on.map(refOf);
+            const key = (r: { ref: { case: string; value: string } }) => `${r.ref.case}:${r.ref.value.trim().toLowerCase()}`;
+            const now = item.waiting ? [item.waiting.on, ...item.waiting.others].flatMap((r) => (r ? [key(r as never)] : [])) : [];
+            const next = args.waiting_on.map(refOf).map(key);
+            const same = now.length === next.length && next.every((k) => now.includes(k));
+            const followUp = args.follow_up === undefined ? item.waiting?.followUpOn : await date(args.follow_up);
+            set("waiting", {
+              on,
+              others,
+              reason: args.waiting_reason ?? item.waiting?.reason ?? "",
+              ...(same && item.waiting?.since && { since: item.waiting.since }),
+              ...(followUp && { followUpOn: followUp }),
+            });
+          } else if (args.waiting_on !== undefined) {
+            sub.push(["waiting.on", "on", refOf(args.waiting_on)]);
           }
-          if (args.waiting_reason !== undefined) sub.push(["waiting.reason", "reason", args.waiting_reason]);
-          if (args.follow_up !== undefined) sub.push(["waiting.follow_up_on", "followUpOn", followUp]);
+          // With a list, the reason and follow-up went in the whole waiting.
+          if (!Array.isArray(args.waiting_on)) {
+            if (args.waiting_reason !== undefined) sub.push(["waiting.reason", "reason", args.waiting_reason]);
+            if (args.follow_up !== undefined) sub.push(["waiting.follow_up_on", "followUpOn", followUp]);
+          }
           if (!item.waiting && args.waiting_on === undefined) throw new ToolError("the item is not waiting; give waiting_on to start");
-          const waiting: Record<string, unknown> = {};
-          for (const [, key, value] of sub) if (value !== undefined) waiting[key] = value;
-          patch.waiting = waiting;
-          if (item.waiting) paths.push(...sub.map(([path]) => path));
-          else paths.push("waiting");
+          if (!Array.isArray(args.waiting_on)) {
+            const waiting: Record<string, unknown> = {};
+            for (const [, key, value] of sub) if (value !== undefined) waiting[key] = value;
+            patch.waiting = waiting;
+            if (item.waiting) paths.push(...sub.map(([path]) => path));
+            else paths.push("waiting");
+          }
         }
         if (paths.length === 0) throw new ToolError("give at least one field to change");
         const res = await updateItem(items, patch as Parameters<typeof updateItem>[1], paths, args.confirm_not_mine ? { confirmNotMine: true } : {});

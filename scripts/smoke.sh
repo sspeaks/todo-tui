@@ -288,6 +288,20 @@ for line in 'Too vague to say.' '  ? Which thing?' 'Answer them in the TUI: S, t
   grep -qxF -- "$line" <<<"$out" || fail "refine lacks '$line': $out"
 done
 "$TODO_BIN" daemon stop >/dev/null
+# A meeting's people go in waiting-on (M15 follow-up): a stub that lists
+# two, and todo add with two ~ tokens, each print both.
+meeter=$root/claude-meeter
+printf '%s\n' '#!/bin/sh' 'cat >/dev/null' \
+  "printf '%s' '{\"is_error\":false,\"structured_output\":{\"rationale\":\"A meeting.\",\"waiting_on\":[\"Dana\",\"Lee\"]}}'" >"$meeter"
+chmod +x "$meeter"
+printf '[assistant]\nprovider = "claude_code"\nclaude_bin = "%s"\n' "$meeter" >"$home/config.toml"
+"$TODO_BIN" config reload >/dev/null
+id=$("$TODO_BIN" add "meet dana and lee" | awk '{print $1}')
+out=$("$TODO_BIN" refine "$id" </dev/null) || fail "refine failed: $out"
+grep -qxF -- '  waiting  — → Dana, Lee' <<<"$out" || fail "refine lacks both people: $out"
+out=$("$TODO_BIN" add 'sync ~dana ~"the vendor"')
+grep -qF -- '~dana ~"the vendor"' <<<"$out" || fail "todo add lacks both people: $out"
+"$TODO_BIN" daemon stop >/dev/null
 
 # 8. The TUI in a private tmux server, against a scratch daemon it spawns:
 #    quick-add with the live preview, x takes the row out of the Inbox and u

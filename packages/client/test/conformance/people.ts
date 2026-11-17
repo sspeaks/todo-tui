@@ -5,6 +5,8 @@
 // test takes a fresh daemon.
 import { type Client, Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, describe, expect, it } from "vitest";
+import { ItemField } from "../../src/gen/todo/v1/field_pb.js";
+import { Operator } from "../../src/gen/todo/v1/filter_pb.js";
 import { CreatedVia } from "../../src/gen/todo/v1/item_pb.js";
 import { PeopleService } from "../../src/gen/todo/v1/people_service_pb.js";
 import { type ItemsClient, captureItem, updateItem } from "../../src/mutations.js";
@@ -107,6 +109,55 @@ export function peopleConformance(open: () => Promise<PeopleTarget>): void {
       const m = await buildMeetingLink(items, [a.id, b.id, c.id]);
       // Alex One's address is hidden: none.
       expect(m.attendees).toEqual(["dana@example.com", "alex.two@example.com"]);
+    });
+
+    it("waits on several people, each linked on its own, and a meeting invites them all (M15 follow-up)", async () => {
+      const { items } = await target();
+      const res = await capture(items, 'Meet with Dana, Alex and the vendor ~dana ~alex ~"the vendor" ~DANA');
+      const w = res.item!.waiting!;
+      expect(w.on?.ref).toEqual({ case: "personId", value: dana.id });
+      expect(w.others.map((o) => o.ref)).toEqual([
+        { case: "freeText", value: "alex" },
+        { case: "freeText", value: "the vendor" },
+      ]);
+      expect(res.draft?.waitingPeople.map((p) => [p.person?.displayName ?? "", p.matches])).toEqual([
+        ["Dana Example", 0],
+        ["", 2],
+        ["", 0],
+      ]);
+      // Replacing everyone at once; an unknown id among them is refused.
+      const set = await updateItem(
+        items,
+        { id: res.item!.id, waiting: { on: { ref: { case: "personId", value: alexOne.id } }, others: [{ ref: { case: "personId", value: alexTwo.id } }] } },
+        ["waiting"],
+      );
+      expect(set.item?.waiting?.others.map((o) => o.ref)).toEqual([{ case: "personId", value: alexTwo.id }]);
+      const unknown = updateItem(
+        items,
+        { id: res.item!.id, waiting: { on: { ref: { case: "personId", value: alexOne.id } }, others: [{ ref: { case: "personId", value: "01JBP00000000000000000N0NE" } }] } },
+        ["waiting"],
+      );
+      expect(await code(unknown)).toBe(Code.InvalidArgument);
+      const m = await buildMeetingLink(items, [res.item!.id]);
+      expect(m.attendees).toEqual(["alex.two@example.com"]);
+      // waiting.on matches any of them.
+      const listed = await items.listItems({
+        filter: {
+          allOf: [
+            {
+              kind: {
+                case: "predicate",
+                value: {
+                  target: ItemField.WAITING_ON,
+                  op: Operator.EQ,
+                  operands: [{ kind: { case: "value", value: { kind: { case: "person", value: { ref: { case: "personId", value: alexTwo.id } } } } } }],
+                },
+              },
+            },
+          ],
+        },
+      });
+      expect(listed.items.map((i) => i.id)).toEqual([res.item!.id]);
     });
   });
 }

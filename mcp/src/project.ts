@@ -107,6 +107,7 @@ export function project(item: Item, opts: ProjectOptions = {}): Record<string, u
     labels: item.labels.length > 0 ? item.labels : undefined,
     waiting: waiting && {
       on: personOf(waiting.on, opts.people),
+      others: waiting.others.length ? waiting.others.map((o) => personOf(o, opts.people)) : undefined,
       reason: waiting.reason || undefined,
       since: date(waiting.since),
       follow_up_on: date(waiting.followUpOn),
@@ -163,7 +164,12 @@ export function valueOf(v: FieldValue | undefined, people?: ReadonlyMap<string, 
     case "person":
       return personOf(k.value, people) ?? null;
     case "waiting":
-      return prune({ on: personOf(k.value.on, people), follow_up_on: isoDate(k.value.followUpOn), reason: k.value.reason || undefined });
+      return prune({
+        on: personOf(k.value.on, people),
+        others: k.value.others.length ? k.value.others.map((o) => personOf(o, people)) : undefined,
+        follow_up_on: isoDate(k.value.followUpOn),
+        reason: k.value.reason || undefined,
+      });
     default:
       return String(k.value);
   }

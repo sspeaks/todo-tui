@@ -11,6 +11,7 @@
 import {
   type Item,
   ItemField,
+  type PersonRef,
   type ItemSchema,
   type MessageInitShape,
   Operator,
@@ -37,8 +38,10 @@ import {
   formatLabels,
   parseLabelEdits,
   parseLabels,
+  lastNameStart,
   parseWaiting,
   sameLabels,
+  waitingNames,
   waitingPrefix,
 } from "../format/fields.js";
 import { repeatPreview, ruleText } from "../format/recurrence.js";
@@ -120,21 +123,29 @@ type PersonRefInit = { ref: { case: "personId" | "freeText"; value: string } };
  * take for free text).
  */
 function waitingOn(item: Item, people: Pick<Controller["store"]["people"], "get">): string | undefined {
-  const on = item.waiting?.on?.ref;
-  if (on?.case === "personId") return people.get(on.value)?.displayName ?? "";
-  return on?.value;
+  const w = item.waiting;
+  if (!w?.on) return undefined;
+  const name = (p: PersonRef) => (p.ref.case === "personId" ? (people.get(p.ref.value)?.displayName ?? "") : String(p.ref.value ?? ""));
+  // A Person not loaded yet would read as "": then none is shown, rather
+  // than a list enter would save short of them.
+  const names = [w.on, ...w.others].map(name);
+  return names.some((n) => !n) ? "" : names.join(", ");
 }
 
+const refKey = (r: PersonRefInit | PersonRef): string =>
+  r.ref.case === "personId" ? `p:${String(r.ref.value).toUpperCase()}` : `t:${String(r.ref.value ?? "").trim().toLowerCase()}`;
+
 /**
- * Whether `on` (what enter would save) is who `item` already waits on: the
- * same Person, or the same free text (case aside). Then only the follow-up
- * changes, and since and the reason stay.
+ * Whether `people` (what enter would save) are who `item` already waits
+ * on, in any order: the same People, the same free text (case aside). Then
+ * only the follow-up changes, and since and the reason stay.
  */
-function sameWaiting(item: Item, on: PersonRefInit): boolean {
-  const now = item.waiting?.on?.ref;
-  if (!now) return false;
-  if (now.case === "personId") return on.ref.case === "personId" && on.ref.value === now.value;
-  return on.ref.case === "freeText" && now.case === "freeText" && on.ref.value.trim().toLowerCase() === now.value.trim().toLowerCase();
+function sameWaiting(item: Item, people: readonly PersonRefInit[]): boolean {
+  const w = item.waiting;
+  if (!w?.on) return false;
+  const now = new Set([w.on, ...w.others].map(refKey));
+  const next = new Set(people.map(refKey));
+  return now.size === next.size && [...next].every((k) => now.has(k));
 }
 
 /** `w`'s prefill: "dana ^2026-10-30". */
@@ -383,7 +394,9 @@ export class Prompts {
       const w = parseWaiting(text);
       if (!w.person && w.date === undefined) return info(`enter clears waiting${bulk > 1 ? ` on ${bulk} items` : ""}`);
       if (!w.person) return warn("who is it waiting on? type a name before the ^date");
-      const who = this.whoText(w.person);
+      const who = waitingNames(w.person)
+        .map((n) => this.whoText(n))
+        .join(", ");
       if (w.date === undefined) return info(`→ ⧗${who}`);
       return date ? info(`→ ⧗${who} · follow up ${date}`) : warn(singleLine(res?.warning ?? ""));
     }
@@ -445,7 +458,9 @@ export class Prompts {
    * typed (online only) and completes from what it finds.
    */
   private async complete(mode: Prompt): Promise<void> {
-    const typed = waitingPrefix(mode.line.text);
+    // The name being typed: after the last comma.
+    const head = waitingPrefix(mode.line.text);
+    const typed = head.slice(lastNameStart(head));
     const prefix = typed.trim().toLowerCase();
     const starts = (list: readonly WaitingChoice[]) => list.filter((p) => p.name.toLowerCase().startsWith(prefix));
     if (starts(mode.people ?? []).length || !prefix) return this.fill(mode, starts(mode.people ?? []));
@@ -482,15 +497,28 @@ export class Prompts {
   /** Completes the line to `matches`' agreed prefix (one: its whole name and a space). */
   private fill(mode: Prompt, matches: readonly WaitingChoice[]): void {
     if (!matches.length) return;
-    const typed = waitingPrefix(mode.line.text);
-    const after = mode.line.text.slice(typed.length);
+    const all = waitingPrefix(mode.line.text);
+    const before = all.slice(0, lastNameStart(all));
+    const typed = all.slice(before.length);
+    const after = mode.line.text.slice(all.length);
     const prefix = typed.trim().toLowerCase();
     const names = [...new Set(matches.map((m) => m.name))];
     const one = names.length === 1;
     const person = one ? (names[0] ?? "") : commonPrefix(names);
     if (!one && (person.length <= prefix.length || !person.toLowerCase().startsWith(prefix))) return;
-    const head = one && !after ? `${person} ` : person;
+    const head = before + (one && !after ? `${person} ` : person);
     this.edit(mode, { text: head + after, cursor: [...head].length });
+  }
+
+  /** Who enter saves for each of `person`'s names, in order, none twice; undefined when one could not be made. */
+  private async refsFor(person: string): Promise<PersonRefInit[] | undefined> {
+    const out: PersonRefInit[] = [];
+    for (const name of waitingNames(person)) {
+      const ref = await this.refFor(name);
+      if (!ref) return undefined;
+      if (!out.some((r) => refKey(r) === refKey(ref))) out.push(ref);
+    }
+    return out;
   }
 
   /**
@@ -677,9 +705,10 @@ export class Prompts {
   }
 
   /**
-   * w: "<person> [^date]". The same person as now changes only the
-   * follow-up (keeping since, the age the Waiting view sorts on); another
-   * person replaces waiting, since then today. Empty clears it.
+   * w: "<person>[, <person>…] [^date]". The same people as now (any
+   * order) change only the follow-up (keeping since, the age the Waiting
+   * view sorts on); other people replace waiting, since then today. Empty
+   * clears it.
    */
   private async saveWaiting(mode: Prompt, item: Item): Promise<void> {
     const { person, date: dateText } = parseWaiting(mode.line.text);
@@ -694,15 +723,16 @@ export class Prompts {
       followUpOn = await this.parse(mode, item, dateText);
       if (!followUpOn) return;
     }
-    const on = await this.refFor(person);
-    if (!on) return;
-    if (current && sameWaiting(item, on)) {
+    const refs = await this.refsFor(person);
+    if (!refs?.[0]) return;
+    const [on, ...others] = refs;
+    if (current && sameWaiting(item, refs)) {
       if (sameDate(followUpOn, current.followUpOn)) return this.c.setMode(normalMode);
       // The whole value, so that a daemon that copies the parent on a leaf path agrees.
-      const waiting = { on: current.on, since: current.since, reason: current.reason, followUpOn };
+      const waiting = { on: current.on, others: current.others, since: current.since, reason: current.reason, followUpOn };
       return this.saveWaitingPatch(item, { id: item.id, waiting }, ["waiting.follow_up_on"]);
     }
-    const waiting = { on, ...(followUpOn && { followUpOn }) };
+    const waiting = { on, others, ...(followUpOn && { followUpOn }) };
     return this.saveWaitingPatch(item, { id: item.id, waiting }, ["waiting"]);
   }
 
@@ -820,16 +850,17 @@ export class Prompts {
       followUpOn = await this.parse(mode, undefined, dateText);
       if (!followUpOn) return undefined;
     }
-    const on = await this.refFor(person);
-    if (!on) return undefined;
+    const refs = await this.refsFor(person);
+    if (!refs?.[0]) return undefined;
+    const [on, ...others] = refs;
     return stepsOf(items, (i) => {
       const current = i.waiting;
-      if (current && sameWaiting(i, on)) {
+      if (current && sameWaiting(i, refs)) {
         if (sameDate(followUpOn, current.followUpOn)) return undefined;
-        const waiting = { on: current.on, since: current.since, reason: current.reason, followUpOn };
+        const waiting = { on: current.on, others: current.others, since: current.since, reason: current.reason, followUpOn };
         return updateStep({ id: i.id, waiting }, ["waiting.follow_up_on"]);
       }
-      const waiting = { on, ...(followUpOn && { followUpOn }) };
+      const waiting = { on, others, ...(followUpOn && { followUpOn }) };
       return updateStep({ id: i.id, waiting }, ["waiting"]);
     });
   }

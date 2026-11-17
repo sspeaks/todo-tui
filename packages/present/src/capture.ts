@@ -77,10 +77,21 @@ export function captureSummary(draft: CaptureDraft, today: number): string {
     if (first && due && dayOf(first) !== dayOf(due)) parts.push(`first ${dayLabel(dayOf(first), today)}`);
   }
   if (draft.labels.length) parts.push(draft.labels.map((l) => `#${singleLine(l)}`).join(" "));
-  // The person `~` named, by name; free text as typed, with how many it
-  // could have meant (design 2.3).
-  const waiting = draft.waitingPerson ? singleLine(draft.waitingPerson.displayName) || "someone" : personName(draft.waitingOn);
-  if (waiting) parts.push(draft.waitingMatches > 1 ? `⧗${waiting} (${draft.waitingMatches} people match: kept as text)` : `⧗${waiting}`);
+  // Each person `~` named, by name; free text as typed, with how many it
+  // could have meant (design 2.3). An older daemon's draft names only the
+  // first.
+  const each = draft.waitingPeople.length
+    ? draft.waitingPeople.map((w) => ({ person: w.person, on: w.on, matches: w.matches }))
+    : draft.waitingOn
+      ? [{ person: draft.waitingPerson, on: draft.waitingOn, matches: draft.waitingMatches }]
+      : [];
+  const named = each
+    .map((w) => {
+      const name = w.person ? singleLine(w.person.displayName) || "someone" : personName(w.on);
+      return name && w.matches > 1 ? `${name} (${w.matches} people match: kept as text)` : name;
+    })
+    .filter(Boolean);
+  if (named.length) parts.push(`⧗${named.join(", ")}`);
   if (draft.status === Status.NEXT) parts.push(">next");
   if (draft.status === Status.SOMEDAY) parts.push(">someday");
   return parts.join(" · ");

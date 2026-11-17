@@ -15,7 +15,7 @@ import {
   updateItem,
 } from "@todo-tui/client/portable";
 import { useClients, useItem, usePeople } from "@todo-tui/client/react";
-import { createdViaName, dayLabel, dayOf, describeRule, localTime, personName, priorityName, repeatsLine, ruleText, shortId } from "@todo-tui/present";
+import { createdViaName, dayLabel, dayOf, describeRule, localTime, peopleNames, personName, priorityName, repeatsLine, ruleText, shortId } from "@todo-tui/present";
 import { Stack, router } from "expo-router";
 import { useState } from "react";
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -69,7 +69,8 @@ function Loaded({ item }: { item: Item }) {
 
   const due = item.dueDate ? dayOf(item.dueDate) : undefined;
   const defer = item.deferUntil ? dayOf(item.deferUntil) : undefined;
-  const waitingOn = personName(item.waiting?.on, people);
+  // Everyone it waits on, by name; picking one in the pill waits on that one.
+  const waitingOn = item.waiting ? peopleNames(item.waiting, people) : "";
   /** A name the picker gave: the one Person of that name (design 3.5), else free text. */
   const refOf = (name: string): WaitingInit["on"] => {
     const named = [...people.values()].filter((p) => p.displayName === name);
@@ -84,6 +85,7 @@ function Loaded({ item }: { item: Item }) {
     const w = item.waiting;
     const base: WaitingInit = {
       ...(w?.on && { on: w.on }),
+      ...(w?.others.length && { others: w.others }),
       ...(w?.reason && { reason: w.reason }),
       ...(w?.since && { since: w.since }),
       ...(w?.followUpOn && { followUpOn: w.followUpOn }),
@@ -271,7 +273,7 @@ function Loaded({ item }: { item: Item }) {
                 known={known.names}
                 onChange={(name) =>
                   void update(
-                    name === undefined ? {} : { waiting: waitingWith({ on: refOf(name) }) },
+                    name === undefined ? {} : { waiting: waitingWith({ on: refOf(name), others: [] }) },
                     ["waiting"],
                     name === undefined ? "No longer waiting" : `Waiting on ${name}`,
                   )

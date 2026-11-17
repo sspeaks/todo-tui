@@ -314,7 +314,10 @@ export function captureConformance(open: () => Promise<CaptureTarget>): void {
         ],
       });
       expect(await parse("x ^tom ^mon")).toMatchObject({ due: "2026-10-26", warnings: ["^tom: overridden by ^mon"] });
-      expect(await parse('x ~a ~"b c"')).toMatchObject({ waiting: "b c", warnings: ['~a: overridden by ~"b c"'] });
+      // People add up, as labels do: a meeting waits on several; a repeat counts once.
+      expect(await parse('x ~a ~"b c" ~A')).toMatchObject({ waiting: "a", warnings: [] });
+      const several = (await parseCapture(t.items, 'x ~a ~"b c" ~A', { referenceTime: THU })).draft!;
+      expect(several.waitingPeople.map((w) => (w.on?.ref.case === "freeText" ? w.on.ref.value : ""))).toEqual(["a", "b c"]);
       expect(await parse("x >next >someday")).toMatchObject({ status: Status.SOMEDAY, warnings: [">next: overridden by >someday"] });
       // A failed token overrides nothing; warnings come in text order.
       expect(await parse("+9 x +1 +2 ^nope")).toMatchObject({
