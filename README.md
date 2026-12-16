@@ -356,6 +356,7 @@ key hints) and a message line for prompts and results.
 | `P`, `L` | Make it a Jira issue; link it to one by key ([Jira sync](#jira-sync)) |
 | `S`, `:suggestions` | The Suggestions pane: what Jira or Claude left to review ([Jira sync](#jira-sync)) |
 | `space r`, `:refine` | Ask Claude to refine it, or the marked ones ([Claude refines an item](#claude-refines-an-item)) |
+| `space a`, `:claude` | Open Claude Code in a tmux pane beside the TUI, asked "Help me address todo item <short id>" |
 | **Marks and bulk** | |
 | `m` | Mark or unmark the item, and move down |
 | `V` | Mark the rows you move over; `V` or `esc` ends it |
@@ -366,7 +367,7 @@ key hints) and a message line for prompts and results.
 | **Undo** | |
 | `u`, `ctrl-r` | Undo, redo: the same history as `todo undo` |
 | **Commands** | |
-| `:` | Command line: `:q`, `:help`, `:search <words>`, `:refresh`, `:view …` ([Views](#views-of-your-own)), `:config`, `:export [path]`, `:l48 [since]`, `:meet`, `:sync [status\|outbox]`, `:suggestions`, `:refine`, `:promote [PROJECT]`, `:link KEY`; `tab` completes |
+| `:` | Command line: `:q`, `:help`, `:search <words>`, `:refresh`, `:view …` ([Views](#views-of-your-own)), `:config`, `:export [path]`, `:l48 [since]`, `:meet`, `:sync [status\|outbox]`, `:suggestions`, `:refine`, `:claude`, `:promote [PROJECT]`, `:link KEY`; `tab` completes |
 | `gs` | Sync with Jira now |
 | `?`, F1, `:help` | Help: every key, the capture syntax and the dates; `/` in it searches as you type (`enter` keeps the search, `esc` clears it) |
 | `ctrl-z` | Suspend to the shell; `fg` comes back |

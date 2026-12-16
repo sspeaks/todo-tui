@@ -62,6 +62,7 @@
       "sync_now",
       "suggestions",
       "refine",
+      "claude_pane",
       "help",
       "quit",
       "suspend"

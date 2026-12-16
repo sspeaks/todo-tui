@@ -33,7 +33,11 @@ describe("[keymap] overrides", () => {
     const { bindings, warnings } = applyOverrides(BINDINGS, { space: "mark" });
     expect(runs(bindings, ["space"])).toBe("mark");
     expect(keysOf(bindings, "refine")).toEqual([]);
-    expect(warnings).toEqual([{ keys: "space", message: "takes space r off refine" }]);
+    expect(keysOf(bindings, "claude_pane")).toEqual([]);
+    expect(warnings).toEqual([
+      { keys: "space", message: "takes space r off refine" },
+      { keys: "space", message: "takes space a off claude_pane" },
+    ]);
   });
 
   it("moves a key from one action to another", () => {

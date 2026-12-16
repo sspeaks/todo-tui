@@ -51,6 +51,7 @@ import { Meetings, type UrlOpener } from "./meeting.js";
 import { Sync, type SyncClient } from "./sync.js";
 import { Link } from "./link.js";
 import { Refine } from "./refine.js";
+import { ClaudePane, type PaneEnv, type TmuxRunner } from "./claude-pane.js";
 import { Suggestions } from "./suggestions.js";
 import { errorItemId } from "./bulk.js";
 import { errorText, hints, notMineText } from "./messages.js";
@@ -90,6 +91,9 @@ export interface ControllerOptions {
   clipboard?: Clipboard;
   /** M's Teams link and o's issue (default: open / xdg-open). */
   openUrl?: UrlOpener;
+  /** space a's tmux, and the environment it reads (default: tmux, $TMUX_PANE, claude on $PATH). */
+  tmux?: TmuxRunner;
+  paneEnv?: () => PaneEnv;
   /** The SyncService client gs and :sync call (default: one over the store's transport). */
   sync?: SyncClient;
 }
@@ -149,6 +153,7 @@ export class Controller {
   readonly syncing: Sync;
   readonly suggestions: Suggestions;
   readonly refine: Refine;
+  readonly claudePane: ClaudePane;
   readonly link: Link;
   private readonly folds: FoldsFile;
   /** The Suggestions the last sync saw, to tell one that arrives. */
@@ -209,6 +214,7 @@ export class Controller {
     this.syncing = new Sync(this, opts.openUrl, opts.sync);
     this.suggestions = new Suggestions(this);
     this.refine = new Refine(this);
+    this.claudePane = new ClaudePane(this, opts.tmux, opts.paneEnv);
     this.link = new Link(this);
   }
 
@@ -899,6 +905,8 @@ export class Controller {
         return this.suggestions.open();
       case "refine":
         return this.refine.start();
+      case "claude":
+        return this.claudePane.open();
       case "promote":
         return this.link.promote(r.args);
       case "link":
@@ -985,6 +993,8 @@ export class Controller {
         return this.suggestions.open();
       case "refine":
         return this.refine.start();
+      case "claude_pane":
+        return this.claudePane.open();
       case "suggestion_toggle":
         return this.suggestions.toggle();
       case "suggestion_apply":
