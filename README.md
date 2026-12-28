@@ -356,7 +356,7 @@ key hints) and a message line for prompts and results.
 | `P`, `L` | Make it a Jira issue; link it to one by key ([Jira sync](#jira-sync)) |
 | `S`, `:suggestions` | The Suggestions pane: what Jira or Claude left to review ([Jira sync](#jira-sync)) |
 | `space r`, `:refine` | Ask Claude to refine it, or the marked ones ([Claude refines an item](#claude-refines-an-item)) |
-| `space a`, `:claude` | Open Claude Code in a tmux pane beside the TUI, asked "Help me address todo item <short id>" |
+| `space a`, `:claude` | Open Claude Code in a tmux or Rex pane beside the TUI, asked "Help me address todo item <short id>" |
 | **Marks and bulk** | |
 | `m` | Mark or unmark the item, and move down |
 | `V` | Mark the rows you move over; `V` or `esc` ends it |

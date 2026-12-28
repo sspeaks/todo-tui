@@ -166,7 +166,7 @@ export const BINDINGS: readonly Binding[] = [
   { id: "sync_now", keys: ["g s"], action: { type: "sync_now" }, section: "App", help: "Sync with Jira now" },
   { id: "suggestions", keys: ["S"], action: { type: "suggestions" }, section: "App", help: "Suggestions: what Jira or Claude left to review" },
   { id: "refine", keys: ["space r"], action: { type: "refine" }, markAware: true, section: "Claude", help: "Ask Claude to refine it (proposals land in S)" },
-  { id: "claude_pane", keys: ["space a"], action: { type: "claude_pane" }, section: "Claude", help: "Claude Code in a tmux pane beside, to help address it" },
+  { id: "claude_pane", keys: ["space a"], action: { type: "claude_pane" }, section: "Claude", help: "Claude Code in a tmux or Rex pane beside, to help address it" },
   { id: "help", keys: ["?", "fkey"], action: { type: "help" }, section: "App", help: "This help" },
   { id: "quit", keys: ["q", "ctrl+c"], action: { type: "quit" }, section: "App", help: "Quit" },
   { id: "suspend", keys: ["ctrl+z"], action: { type: "suspend" }, section: "App", help: "Suspend to the shell (fg resumes)" },
