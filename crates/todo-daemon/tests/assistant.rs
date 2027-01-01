@@ -959,8 +959,11 @@ async fn a_meetings_people_are_found_in_the_directory_and_invited() {
     assert!(s.questions.is_empty(), "one round");
     // Claude saw Kaily and Theo by name, not by id.
     let prompt = d.asked.lock().unwrap()[1].clone();
+    // An id is a ULID, 26 characters; "01" alone is in January's dates too.
     assert!(
-        !prompt.contains("01"),
+        prompt
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .all(|word| word.len() != 26),
         "an id leaked into the prompt: {prompt}"
     );
     let mut pane = SuggestionServiceClient::new(d.channel().await);
