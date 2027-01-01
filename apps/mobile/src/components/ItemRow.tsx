@@ -20,6 +20,7 @@ export const ItemRow = memo(function ItemRow({
   item,
   today,
   people,
+  selected = false,
   onToggle,
   onOpen,
 }: {
@@ -27,6 +28,8 @@ export const ItemRow = memo(function ItemRow({
   today: number;
   /** Who a person id names (design 3.5); without it a Person shows as "someone". */
   people?: People;
+  /** Open in the pane beside the list. */
+  selected?: boolean;
   onToggle: (item: Item) => Promise<boolean>;
   onOpen: (item: Item) => void;
 }) {
@@ -66,6 +69,7 @@ export const ItemRow = memo(function ItemRow({
   const hasMeta = waitingOn || item.labels.length || cells.progress || cells.key || cells.markers || (priority.endsWith("*") && priority);
   return (
     <View style={s.row}>
+      {selected ? <View style={s.selected} /> : null}
       {edge ? <View style={[s.edge, { backgroundColor: edge }]} testID="priority-edge" /> : null}
       <Pressable
         onPress={() => void toggle()}
@@ -77,7 +81,7 @@ export const ItemRow = memo(function ItemRow({
       >
         <StatusMark status={status} />
       </Pressable>
-      <Pressable style={s.body} onPress={() => onOpen(item)} accessibilityRole="button" accessibilityLabel={spoken} accessibilityHint="Opens the details">
+      <Pressable style={s.body} onPress={() => onOpen(item)} accessibilityRole="button" accessibilityLabel={spoken} accessibilityState={{ selected }} accessibilityHint="Opens the details">
         <Text style={[s.title, done && s.doneTitle]} numberOfLines={2}>
           {singleLine(item.title)}
           {cells.parent ? <Text style={s.dim}>{`  ↳ ${cells.parent}`}</Text> : null}
@@ -117,6 +121,8 @@ const styles = (t: Theme) =>
   StyleSheet.create({
     // Opaque, to cover the swipe actions under it.
     row: { flexDirection: "row", alignItems: "flex-start", paddingLeft: space.l, paddingRight: space.l, paddingVertical: space.m, gap: space.m, backgroundColor: t.bg },
+    // Over the row's own opaque ground: the tint is see-through.
+    selected: { ...StyleSheet.absoluteFill, backgroundColor: t.accentSoft },
     edge: { position: "absolute", left: 0, top: 0, bottom: 0, width: 3 },
     // Centred in the row, however many lines the title and meta take.
     mark: { alignSelf: "center" },

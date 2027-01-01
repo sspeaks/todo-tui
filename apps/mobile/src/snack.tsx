@@ -6,9 +6,10 @@ import { useClients, useLiveStore } from "@todo-tui/client/react";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { usePathname } from "expo-router";
-import { Animated, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { describeError } from "./errors";
+import { useSideBar, useSplit } from "./panes";
 import { type Theme, useTheme } from "./theme";
 
 export interface SnackAction {
@@ -92,15 +93,22 @@ export function SnackProvider({ children }: { children: ReactNode }) {
   }, [snack, dismiss]);
 
   // Above the tab bar on the tabs, and short of the + button on the list.
+  // With the panes beside each other the tab bar is at the side, and the
+  // toast keeps to the list's; stacked, the + button is well above it.
+  const { width } = useWindowDimensions();
+  const split = useSplit();
+  const bar = useSideBar();
   const path = usePathname();
   const onTabs = TAB_PATHS.has(path);
-  const bottom = insets.bottom + (onTabs ? TAB_BAR : 0) + 12;
-  const right = path === "/" ? 92 : 12;
+  const beside = split === "beside" && path !== "/settings" && onTabs;
+  const bottom = insets.bottom + (onTabs && split !== "beside" ? TAB_BAR : 0) + 12;
+  const left = (onTabs && split === "beside" && bar.edge === "left" ? (bar.width ?? 0) : 0) + 12;
+  const right = (beside ? width / 2 : 0) + (path === "/" && split !== "stacked" ? 92 : 12);
 
   return (
     <Ctx.Provider value={api}>
       {children}
-      {snack ? <Toast snack={snack} bottom={bottom} right={right} onAction={dismiss} /> : null}
+      {snack ? <Toast snack={snack} bottom={bottom} left={left} right={right} onAction={dismiss} /> : null}
     </Ctx.Provider>
   );
 }
@@ -110,7 +118,7 @@ const TAB_PATHS = new Set(["/", "/search", "/settings"]);
 /** The bottom tab bar's height above the home indicator. */
 const TAB_BAR = 49;
 
-function Toast({ snack, bottom, right, onAction }: { snack: Snack; bottom: number; right: number; onAction: () => void }) {
+function Toast({ snack, bottom, left, right, onAction }: { snack: Snack; bottom: number; left: number; right: number; onAction: () => void }) {
   const t = useTheme();
   const s = styles(t);
   const [shown] = useState(() => new Animated.Value(0));
@@ -121,7 +129,7 @@ function Toast({ snack, bottom, right, onAction }: { snack: Snack; bottom: numbe
   const lift = shown.interpolate({ inputRange: [0, 1], outputRange: [12, 0] });
   return (
     <Animated.View
-      style={[s.wrap, { bottom, right, opacity: shown, transform: [{ translateY: lift }] }]}
+      style={[s.wrap, { bottom, left, right, opacity: shown, transform: [{ translateY: lift }] }]}
       pointerEvents="box-none"
       accessibilityLiveRegion="polite"
     >
@@ -150,7 +158,7 @@ function Toast({ snack, bottom, right, onAction }: { snack: Snack; bottom: numbe
 
 const styles = (_t: Theme) =>
   StyleSheet.create({
-    wrap: { position: "absolute", left: 12 },
+    wrap: { position: "absolute" },
     // Dark in both themes, as iOS toasts are.
     snack: {
       flexDirection: "row",

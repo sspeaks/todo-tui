@@ -16,12 +16,13 @@ import {
 } from "@todo-tui/client/portable";
 import { useClients, useItem, usePeople } from "@todo-tui/client/react";
 import { createdViaName, dayLabel, dayOf, describeRule, localTime, peopleNames, personName, priorityName, repeatsLine, ruleText, shortId } from "@todo-tui/present";
-import { Stack, router } from "expo-router";
+import { Stack } from "expo-router";
 import { useState } from "react";
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { protoDate } from "../dates";
 import { useKnown } from "../known";
 import { withNotMine } from "../not-mine";
+import { usePanes } from "../panes";
 import { useSnack } from "../snack";
 import { size, space, type Theme, useTheme } from "../theme";
 import { useToday } from "../today";
@@ -60,6 +61,7 @@ function Loaded({ item }: { item: Item }) {
   const s = styles(t);
   const clients = useClients();
   const snack = useSnack();
+  const { open, close, inPane } = usePanes();
   const today = useToday();
   const known = useKnown();
   const people = usePeople().people;
@@ -164,7 +166,7 @@ function Loaded({ item }: { item: Item }) {
           try {
             const res = await deleteItem(clients.items, item.id, { timeoutMs: 15_000 });
             snack.done(`Deleted: ${item.title}`, { ...(res.result && { result: res.result }), items: [res.item] }, [], "trash");
-            router.back();
+            close(item.id);
           } catch (err) {
             snack.fail(err);
           }
@@ -175,9 +177,10 @@ function Loaded({ item }: { item: Item }) {
   const notesDirty = notes !== undefined && notes !== item.description;
 
   return (
-    <KeyboardAvoidingView style={s.page} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={100}>
-      <Stack.Screen options={{ title: shortId(item.id) }} />
-      <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+    <KeyboardAvoidingView style={s.page} behavior={Platform.OS === "ios" && !inPane ? "padding" : undefined} keyboardVerticalOffset={100}>
+      {inPane ? null : <Stack.Screen options={{ title: shortId(item.id) }} />}
+      {/* In a pane, which does not start where a screen does, the scroll view makes room for the keyboard itself. */}
+      <ScrollView automaticallyAdjustKeyboardInsets={inPane} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
         <CardGroup>
           <View style={s.titleRow}>
             <View style={s.titleMark}>
@@ -339,7 +342,7 @@ function Loaded({ item }: { item: Item }) {
               label="Part of"
               value={item.parentTitle}
               valueColor={t.accent}
-              onPress={() => router.push({ pathname: "/item/[id]", params: { id: item.parentId! } })}
+              onPress={() => open(item.parentId!)}
             />
           ) : null}
           {item.subtasksTotal ? <CardRow icon="list-outline" label="Subtasks" value={`${item.subtasksDone}/${item.subtasksTotal} done`} /> : null}

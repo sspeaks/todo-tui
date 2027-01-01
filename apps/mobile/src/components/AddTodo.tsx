@@ -13,13 +13,13 @@ import { Ionicons } from "@expo/vector-icons";
 import { type CaptureDraft, Code, ConnectError, CreatedVia, captureItem, isUnreachable, parseCapture, ulid } from "@todo-tui/client/portable";
 import { useClients, useLiveStore } from "@todo-tui/client/react";
 import { Latest, describeRule } from "@todo-tui/present";
-import { router } from "expo-router";
 import { useMemo, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { type CaptureChoices, NO_CHOICES, captureText, hasChoices } from "../capture-draft";
 import { useKnown } from "../known";
 import { useOutbox } from "../outbox";
 import { success } from "../haptics";
+import { usePanes } from "../panes";
 import { useSnack } from "../snack";
 import { type Theme, useTheme } from "../theme";
 import { CapturePreview } from "./CapturePreview";
@@ -36,6 +36,7 @@ export function AddTodo({ visible, today, onClose }: { visible: boolean; today: 
   const s = styles(t);
   const clients = useClients();
   const snack = useSnack();
+  const { open } = usePanes();
   const store = useLiveStore();
   const outbox = useOutbox();
   const known = useKnown();
@@ -105,7 +106,7 @@ export function AddTodo({ visible, today, onClose }: { visible: boolean; today: 
       snack.done(
         `Added: ${res.item?.title ?? title}`,
         { ...(res.result && { result: res.result }), items: [res.item] },
-        added ? [{ label: "Details", onPress: () => router.push({ pathname: "/item/[id]", params: { id: added } }) }] : [],
+        added ? [{ label: "Details", onPress: () => open(added) }] : [],
       );
       reset();
       onClose();

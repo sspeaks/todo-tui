@@ -8,6 +8,7 @@ import { StyleSheet, Text, TextInput, View } from "react-native";
 import { space, type Theme, useTheme } from "../theme";
 import { useToday } from "../today";
 import { ItemList } from "./ItemList";
+import { Panes } from "./Panes";
 
 export function SearchScreen() {
   const t = useTheme();
@@ -19,7 +20,7 @@ export function SearchScreen() {
   useFocusEffect(useCallback(() => void input.current?.focus(), []));
   const q = matchText(text);
   return (
-    <View style={s.page}>
+    <Panes title="Search">
       <View style={s.field}>
         <Ionicons name="search-outline" size={18} color={t.dim} />
         <TextInput
@@ -45,13 +46,12 @@ export function SearchScreen() {
       ) : (
         <ItemList query={tabQuery(searchTab(q))} today={today} empty={`Nothing matches "${q}".`} emptyIcon="search-outline" emptyHint="Done and archived items count too" />
       )}
-    </View>
+    </Panes>
   );
 }
 
 const styles = (t: Theme) =>
   StyleSheet.create({
-    page: { flex: 1, backgroundColor: t.bg },
     // A chip's fill and a hairline: plainly the place to type, on paper and at night.
     field: {
       flexDirection: "row",

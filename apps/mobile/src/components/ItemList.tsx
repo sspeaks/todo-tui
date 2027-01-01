@@ -9,6 +9,7 @@ import { type ReactElement, memo, useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, FlatList, LayoutAnimation, RefreshControl, StyleSheet, View } from "react-native";
 import { describeError } from "../errors";
 import { type ItemActions, isClosed, useItemActions } from "../item-actions";
+import { usePanes } from "../panes";
 import { type Theme, useTheme } from "../theme";
 import { EmptyState, type EmptyIcon } from "./EmptyState";
 import { ItemRow, ROW_INSET } from "./ItemRow";
@@ -36,6 +37,7 @@ export function ItemList({
   const view = useView(query);
   const actions = useItemActions(today);
   const people = usePeople().people;
+  const { selected } = usePanes();
   const [refreshing, setRefreshing] = useState(false);
   const [kept, setKept] = useState<ReadonlyMap<string, Kept>>(NONE_KEPT);
   const rows = useMemo(() => withKept(view.items, kept), [view.items, kept]);
@@ -65,6 +67,7 @@ export function ItemList({
     },
     [actions, view.items],
   );
+  const extra = useMemo(() => ({ people, selected }), [people, selected]);
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     store.refresh();
@@ -78,15 +81,15 @@ export function ItemList({
         <ActivityIndicator color={t.accent} />
       </View>
     );
-  const row = ({ item }: { item: Item }) => <SwipeItem item={item} today={today} people={people} actions={actions} onToggle={toggle} />;
+  const row = ({ item }: { item: Item }) => <SwipeItem item={item} today={today} people={people} selected={item.id === selected} actions={actions} onToggle={toggle} />;
   return (
     <FlatList
       style={s.page}
       data={rows}
       keyExtractor={(i) => i.id}
       renderItem={row}
-      // People that arrive after the rows name them (design 3.5).
-      extraData={people}
+      // People that arrive after the rows name them (design 3.5), and the row open beside the list.
+      extraData={extra}
       ItemSeparatorComponent={Separator}
       {...(header && { ListHeaderComponent: header })}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.dim} />}
@@ -114,12 +117,14 @@ const SwipeItem = memo(function SwipeItem({
   item,
   today,
   people,
+  selected,
   actions,
   onToggle,
 }: {
   item: Item;
   today: number;
   people: People;
+  selected: boolean;
   actions: ItemActions;
   onToggle: (item: Item) => Promise<boolean>;
 }) {
@@ -127,7 +132,7 @@ const SwipeItem = memo(function SwipeItem({
   const onLeft = useCallback(() => actions.remove(item), [actions, item]);
   return (
     <SwipeRow right={isClosed(item.status) ? REOPEN : DONE} left={DELETE} onRight={onRight} onLeft={onLeft} settled={`${item.status}:${item.revision}`}>
-      <ItemRow item={item} today={today} people={people} onToggle={onToggle} onOpen={actions.open} />
+      <ItemRow item={item} today={today} people={people} selected={selected} onToggle={onToggle} onOpen={actions.open} />
     </SwipeRow>
   );
 });

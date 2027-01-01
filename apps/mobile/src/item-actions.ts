@@ -3,10 +3,10 @@
 import { type Item, Status, deleteItem, setStatus } from "@todo-tui/client/portable";
 import { useClients } from "@todo-tui/client/react";
 import { dayLabel, dayOf } from "@todo-tui/present";
-import { router } from "expo-router";
 import { useCallback, useMemo } from "react";
 import { tap } from "./haptics";
 import { withNotMine } from "./not-mine";
+import { usePanes } from "./panes";
 import { useSnack } from "./snack";
 
 export const isClosed = (s: Status) => s === Status.DONE || s === Status.CANCELLED;
@@ -22,6 +22,7 @@ export interface ItemActions {
 export function useItemActions(today: number): ItemActions {
   const clients = useClients();
   const snack = useSnack();
+  const { open: openItem, close, inPane } = usePanes();
 
   const toggle = useCallback(
     async (item: Item) => {
@@ -47,16 +48,17 @@ export function useItemActions(today: number): ItemActions {
       try {
         const res = await deleteItem(clients.items, item.id, { timeoutMs: 15_000 });
         snack.done(`Deleted: ${item.title}`, { ...(res.result && { result: res.result }), items: [res.item] }, [], "trash");
+        if (inPane) close(item.id);
         return true;
       } catch (err) {
         snack.fail(err);
         return false;
       }
     },
-    [clients, snack],
+    [clients, snack, close, inPane],
   );
 
-  const open = useCallback((item: Item) => router.push({ pathname: "/item/[id]", params: { id: item.id } }), []);
+  const open = useCallback((item: Item) => openItem(item.id), [openItem]);
 
   return useMemo(() => ({ toggle, remove, open }), [toggle, remove, open]);
 }

@@ -11,6 +11,7 @@ import { Banner, useBannerText } from "./Banner";
 import { EmptyState } from "./EmptyState";
 import { ItemList } from "./ItemList";
 import { OutboxBar } from "./OutboxBar";
+import { Panes } from "./Panes";
 import { TabStrip } from "./TabStrip";
 
 /** How long the list kept from last time shows before the header says it is updating: a quick answer shows no cue. */
@@ -42,7 +43,7 @@ export function Home() {
   );
 
   return (
-    <View style={s.page}>
+    <Panes title={name ?? "todo"} right={updating ? <Updating /> : undefined}>
       <Banner />
       <TabStrip views={views.views} counts={counts.views} selected={selected} onSelect={setTab} />
       <OutboxBar />
@@ -64,7 +65,7 @@ export function Home() {
         <Ionicons name="add" size={34} color={t.onAccent} />
       </Pressable>
       <AddTodo visible={adding} today={today} onClose={() => setAdding(false)} />
-    </View>
+    </Panes>
   );
 }
 
@@ -86,13 +87,12 @@ function Updating() {
 
 const styles = (t: Theme) =>
   StyleSheet.create({
-    page: { flex: 1, backgroundColor: t.bg },
     updating: { ...t.mono, color: t.dim, fontSize: size.caption, marginRight: space.l },
     center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, backgroundColor: t.bg },
     fab: {
       position: "absolute",
       right: 20,
-      // Above the tab bar, which the screen ends at.
+      // In the list's pane, and above the tab bar, which the screen ends at.
       bottom: 20,
       width: 60,
       height: 60,
