@@ -21,7 +21,11 @@
       "package": "io.github.sspeaks.todotui"
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "todo",
+      "shortName": "todo",
+      "themeColor": "#0d1117",
+      "backgroundColor": "#0d1117"
     },
     "plugins": [
       "expo-router",
@@ -52,8 +56,15 @@
     ],
     "scheme": "todo-tui",
     "experiments": {
-      "typedRoutes": true
+      "typedRoutes": true,
+      "baseUrl": "/app"
     },
-    "description": "Your todo-tui list on your phone: add, browse and complete items over Tailscale."
+    "description": "Your todo-tui list on your phone: add, browse and complete items over Tailscale.",
+    "extra": {
+      "eas": {
+        "projectId": "0244dd47-79f9-4ed6-a130-b78e1bc66a56"
+      }
+    },
+    "owner": "sspeaks"
   }
 }

@@ -5,6 +5,7 @@ import { Platform, Text } from "react-native";
 import { dayOfDate, jsDate } from "../../dates";
 import { useTheme } from "../../theme";
 import { Option, Sheet, sheetStyles } from "./Sheet";
+import { WebDateInput } from "./WebDateInput";
 
 /** Quick choices counted from `today`: today, tomorrow, the weekend, next Monday, a week out. */
 function quick(today: number): { label: string; day: number }[] {
@@ -48,7 +49,9 @@ export function DateSheet({
       {quick(today).map((q) => (
         <Option key={q.label} label={q.label} detail={dayLabel(q.day, today)} on={value === q.day} onPress={() => pick(q.day)} />
       ))}
-      {Platform.OS === "ios" ? (
+      {Platform.OS === "web" ? (
+        <WebDateInput value={value ?? today} onPick={pick} />
+      ) : Platform.OS === "ios" ? (
         <DateTimePicker
           value={jsDate(value ?? today)}
           mode="date"
